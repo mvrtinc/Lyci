@@ -306,6 +306,11 @@ class ProactiveBridge:
 
     async def _drain_tasks(self) -> None:
         """Дождаться фоновых задач (память), снять не успевшие — без warnings."""
+        tools = getattr(getattr(self._assistant, 'orchestrator', None), 'tools', None)
+        if tools is not None and hasattr(tools, 'drain'):
+            # Do not cancel the shielded to_thread task itself: its OS worker
+            # cannot be cancelled and still owns the pending side effect.
+            await tools.drain()
         current = asyncio.current_task()
         tasks = [
             task for task in asyncio.all_tasks()

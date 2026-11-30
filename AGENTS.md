@@ -14,6 +14,7 @@
 - `lyci_assistant/core/requests.py`: единственный владелец исполнения, состояния и отмена. Не освобождать владение, пока блокирующий поток/принадлежащие запросу фоновые задания ещё работают.
 - `lyci_assistant/realtime/`: отдельный asyncio-loop, STT/генерация/TTS, barge-in.
 - `proactive_assistant/src/assistant/`: PostgreSQL/OODA/инструменты и подтверждения.
+- Планировщик запускать после установки lifecycle hooks и внутри работающего loop моста; наличие asyncio-loop в потоке само по себе недостаточно. Регрессия: `test_scheduler_starts_on_running_bridge_loop_after_hooks_are_installed`.
 - `ui/`: React/Zustand; `ui/src-tauri/`: оболочка Windows. Продакшен-интерфейс отдаёт backend из `backend/ui`.
 
 ## Данные и безопасность
@@ -29,7 +30,7 @@
 ## Проверки и сборка
 
 - Python 3.13; `python -m pytest -q`; для PostgreSQL нужен `LYCI_TEST_DATABASE_URL`. Не печатать DSN или credentials при настройке окружения.
-- `npm --prefix ui test`, `npm --prefix ui run build`, Ruff, `git diff --check`. Последний полный прогон: 321 Python-тестов и 17 тестов интерфейса. Локальный Ruff доступен в `build/check-tools/bin/ruff.exe`.
+- `npm --prefix ui test`, `npm --prefix ui run build`, Ruff, `git diff --check`. Последний полный прогон: 322 Python-тестов и 17 тестов интерфейса. Локальный Ruff доступен в `build/check-tools/bin/ruff.exe`.
 - `python build_exe.py --stage-ui --pyinstaller`; сборка backend может занимать много минут. Не менять код во время упаковки и не публиковать непроверенную сборку.
 - Полный конвейер: `python build_exe.py`. Сборка Tauri требует MSVC/Windows SDK; пользоваться `msvc_environment()` из build_exe.py.
 - Backend: `dist/lyci-server`; ресурсы установщика: `ui/src-tauri/resources/runtime`; portable: `dist/Lyci`; NSIS: `ui/src-tauri/target/release/bundle/nsis`.

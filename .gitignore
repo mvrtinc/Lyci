@@ -1,5 +1,11 @@
 # === Секреты и личные данные (НИКОГДА не коммитить) ===
 .env
+.env.*
+!.env.example
+!.env.*.example
+*.dump
+*.sqlite
+*.sqlite3
 lyci_assistant/config.json
 lyci_assistant/secrets/
 lyci_assistant/dialogues/

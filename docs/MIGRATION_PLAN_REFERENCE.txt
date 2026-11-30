@@ -1,0 +1,259 @@
+LYCI 3.0
+Lyci 2.0 → 3.0 Migration Plan
+Пошаговая стратегия эволюции, контроль рисков и критерии выпуска
+Версия документа: 1.0
+Статус: проект плана миграции
+Базовая версия: Lyci 2.0.0
+Целевая версия: Lyci 3.0
+Дата: 27.11.2026
+
+Как читать документ
+Основа: Lyci_2.0_полное_описание_программы.md (версия 1.0, 26.11.2026). План рассчитан на постепенное развитие существующего продукта. Фактическое состояние кода, тестов и данных необходимо подтвердить на актуальном checkout до начала изменений.
+1. Цель и правила миграции
+Цель — безопасно развить Lyci 2.0 в Lyci 3.0 без потери пользовательских данных и без одновременного переписывания всех подсистем. Каждый этап должен иметь проверяемый результат, regression tests и план отката.
+Сначала аудит и baseline, затем изменения.
+Новые интерфейсы вводятся рядом со старыми через адаптеры.
+Старые хранилища не удаляются до экспорта, сверки и тестового восстановления.
+Каждый этап проходит unit, integration и regression tests.
+Изменения БД оформляются версионируемыми миграциями.
+UI не зависит от внутренних таблиц и классов backend.
+Не менять одновременно память, router, task engine и безопасность.
+2. Этап 0 — аудит и baseline
+2.1. Инвентаризация
+Зафиксировать commit hash, ветку, Python/Node/Rust версии и Windows build environment.
+Сверить дерево репозитория с техническим описанием Lyci 2.0.
+Определить entry points, фоновые потоки, event loops, scheduler jobs и lifecycle hooks.
+Составить карту зависимостей LucyAssistant, ApiService, MemoryBridge, ProactiveBridge, OODA, EventHub и UI.
+Инвентаризировать JSON graph, dialogue JSONL, Chroma/legacy RAG, PostgreSQL и localStorage.
+Составить список инструментов, рисков и текущих HITL-механизмов.
+Проверить secrets handling, runtime.json, DSN, error responses и proxy environment handling.
+2.2. Baseline tests
+Область
+Что зафиксировать
+Backend
+Полный pytest: passed/failed/skipped и время.
+Frontend
+TypeScript build и Vite build.
+Desktop
+Tauri dev startup и release build.
+Startup
+ЗАПУСК.bat, dynamic port, runtime.json, health.
+Voice
+STT, TTS, barge-in, конкуренция за микрофон.
+Memory
+Запись/чтение каждого store, retrieval, update, delete.
+OODA/HITL
+Scheduler, action log, expiry и confirm flows.
+Security
+Auth token, path traversal, secrets, exception leakage, cloud filtering.
+
+Артефакт: BASELINE_REPORT.md с командами, результатами и известными flaky tests. Если baseline не воспроизводится, сначала стабилизировать окружение.
+3. Этап 1 — стабилизация ядра
+Унифицировать состояние запросов и отмену; проверить смешение asyncio loop и потоков.
+Доработать AntiLooping: cooldown, per-query tracking и bounded retries.
+Добавить TTL и точную привязку к параметрам для обоих HITL-механизмов; устранить неоднозначность `_pending_hitl`.
+Унифицировать Action/Event Log с correlation_id и task_id.
+Исправить утечку деталей исключений в API: безопасные error codes для клиента, подробности — только в redacted logs.
+Убрать hardcoded DSN и секреты из исходников; использовать конфигурацию/secret provider.
+Применять redaction к RAG context до использования и передачи в LLM.
+Убрать глобальные изменения proxy env из конкурентных участков.
+Добавить восстановление состояния после пропущенных WebSocket событий.
+3.1. Дефекты, отмеченные в документации 2.0
+Наблюдение в описании 2.0
+Действие миграции
+Один `_pending_hitl` без TTL; позднее «да/нет» может трактоваться как ответ.
+Approval ID, exact action hash, expiry и явный статус.
+Файловый confirm и OODA HITL используют разные механизмы.
+Общий Approval Manager с адаптерами старых endpoint.
+EventHub queue=200 теряет события медленному клиенту.
+Состояние в БД, sequence/cursor и resync endpoint.
+Exception handler возвращает `str(error)`.
+Безопасный error code клиенту; детали в redacted logs.
+Hardcoded DSN в proactive bridge.
+Вынести DSN в конфиг/secret store.
+RAG `obs.context` не проходит redact.
+Централизовать redaction на границе контекста.
+Proxy env меняется глобально.
+Scoped client/proxy config вместо мутации окружения.
+AntiLooping.process_query() описан как pass.
+Реализовать и покрыть тестами политику остановки циклов.
+
+Критерии выхода: тесты проходят; approval нельзя принять после expiry или для изменённых параметров; ошибки не раскрывают секреты; действия имеют correlation ID; пропущенные события восстанавливаются.
+4. Этап 2 — Unified Memory
+4.1. Сначала адаптеры
+Создать MemoryManager и интерфейсы MemoryStore. Подключить текущие источники через GraphMemoryAdapter, LucyRAGAdapter и ProactiveMemoryAdapter. На первом шаге чтение может идти из нескольких хранилищ, но запись новых canonical facts должна иметь единый маршрут.
+4.2. Миграция данных
+Создать неизменяемый backup всех источников.
+Экспортировать записи в промежуточный формат JSONL/Parquet с source_ref.
+Нормализовать типы и временные поля, сохранив исходный текст.
+Дедуплицировать по normalized_key и семантическому кандидату, не удаляя оригиналы.
+Проверить конфликтующие факты на выборке.
+Согласовать embedding model и размерность; проверить реальную модель.
+Импортировать в новую схему в shadow mode.
+Сравнить количество, coverage и retrieval на контрольном наборе.
+Включить чтение через MemoryManager feature flag.
+После наблюдения переключить запись; старые stores оставить read-only до конца rollback window.
+4.3. Миграция UI-данных
+Перенести notes/projects/pinned из localStorage в backend API с экспортом и обратной совместимостью. Не удалять локальные данные сразу: импортировать, сверить и оставить восстановление.
+Критерии выхода: все источники экспортированы; новая память поддерживает provenance/confidence/privacy/supersession; retrieval не хуже baseline; delete/update синхронизируют embeddings и cache; заметки и проекты не потеряны.
+5. Этап 3 — LLM Router
+Составить Model Registry из фактически доступных провайдеров Lyci 2.0.
+Унифицировать provider adapters, сохранив старый LLMClient facade.
+Добавить capabilities: tools, JSON schema, vision, context window, local/cloud.
+Реализовать Task Classifier и local-first routing.
+Добавить privacy filter и cloud allow/deny policy.
+Добавить usage/latency/cost telemetry и circuit breaker.
+Проверить fallback и предотвращение повторного tool call.
+Режим
+Поведение
+Shadow
+Router рассчитывает выбор, но фактический запрос идёт старым маршрутом.
+Canary
+Router включён для ограниченных категорий запросов.
+Default
+Router управляет всеми категориями; старый путь временно остаётся fallback.
+Retired legacy
+Старый маршрут удаляется после метрик и тестов.
+
+Критерии выхода: простые запросы идут в local; cloud блокируется для restricted данных; fallback не дублирует внешние действия; есть telemetry причин выбора модели.
+6. Этап 4 — Autonomous Task Engine
+6.1. Первый вертикальный срез
+Не начинать с GUI automation. Первый end-to-end сценарий — безопасная файловая задача в разрешённой рабочей области: принять цель → составить план → создать новый файл → проверить его → сохранить результат → восстановиться после перезапуска.
+6.2. Порядок реализации
+Создать Task/TaskStep schema и миграции БД.
+Реализовать state machine и валидатор переходов.
+Создать Task API и UI списка/деталей.
+Реализовать Planner с acceptance criteria.
+Создать Executor для одного-двух безопасных инструментов.
+Подключить Safety Core и approvals.
+Создать Verifier для файловых результатов.
+Добавить Recovery Manager, idempotency и worker lease.
+Добавить resume после рестарта и отмену.
+Расширять инструменты после успешного vertical slice.
+Критерии выхода: задача проходит несколько шагов без блокировки чата; каждый шаг сохраняется; restart не дублирует действия; verifier проверяет результат; pause/resume/cancel/approval работают; retries ограничены.
+7. Этап 5 — Personality и Proactive Engine
+Вынести identity и communication style в отдельную конфигурацию/сервис.
+Сформировать User Model из подтверждённых фактов Unified Memory.
+Разделить OODA decision от Task Engine execution.
+Добавить Initiative Manager: priority, cooldown, deduplication, quiet hours, daily budget.
+Связать инициативы с scheduler и Task Engine.
+Добавить UI настройки инициативности и журнал причин уведомлений.
+Первоначальный rollout — notify-only: система предлагает действия, но не запускает их автономно. Затем разрешаются ограниченные классы безопасных задач.
+8. Этап 6 — Tool Execution Layer
+Инвентаризировать старые инструменты и описать input/output schemas.
+Ввести Tool Registry и единый ToolResult.
+Добавить risk, permissions, timeout, reversibility и idempotency.
+Перевести FileManager/SystemController/Web Search за адаптеры.
+Встроить Safety Core до фактического вызова.
+Добавить Browser Automation после проверки политик сессий, cookies и внешних эффектов.
+GUI Automation внедрять последней: screenshot → detect → action → verify, с ограничением областей и аварийной остановкой.
+Приоритет: API/интеграция лучше браузера; браузер лучше имитации мыши. GUI automation — резерв для приложений без API.
+9. Этап 7 — UI и интеграция
+Раздел UI
+Объём
+Chat
+Прогресс задач, tool activity, подтверждения и ссылки на результат.
+Tasks
+Список, статусы, этапы, pause/resume/cancel и история ошибок.
+Memory
+Просмотр, исправление, удаление, источники и связи.
+Activity
+Журнал действий, инициатив, approvals и ошибок.
+Settings
+Модели, local/cloud policy, autonomy, permissions и quiet hours.
+
+UI остаётся тонким клиентом. Все бизнес-правила и проверки разрешений выполняются на backend.
+10. Этап 8 — интеграционные тесты
+Сценарий
+Ожидаемый результат
+Kill во время шага
+Задача восстанавливается без дублирования внешнего эффекта.
+Cloud provider offline
+Локальный режим продолжает доступные операции.
+PostgreSQL offline
+Новые длительные задачи не стартуют без сохранения состояния.
+WebSocket reconnect
+UI получает актуальный snapshot задач.
+Approval expired
+Действие блокируется.
+Изменение параметров после approval
+Требуется новое подтверждение.
+Memory conflict
+Факт не перезаписывается молча.
+Global Stop
+Новые tool calls блокируются.
+Long-running task
+Чат остаётся отзывчивым, пользователь видит прогресс.
+Upgrade from 2.0
+Пользовательские данные сохраняются и сверяются.
+
+11. Релиз, feature flags и откат
+memory_unified_read
+memory_unified_write
+llm_router_enabled
+task_engine_enabled
+proactive_initiatives_enabled
+tool_registry_enforced
+gui_automation_enabled
+Feature flags централизованы и имеют безопасные значения по умолчанию. При выключении новой подсистемы старый путь остаётся работоспособным на период миграции.
+Перед релизом создать backup БД и пользовательских файлов.
+Применить миграции на копии production-like данных.
+Запустить backend/frontend regression suite.
+Проверить ЗАПУСК.bat и Tauri installer.
+Проверить обновление существующего профиля.
+Проверить rollback приложения и схемы данных.
+Подготовить release notes и known issues.
+Откат приложения не всегда означает downgrade схемы. Для destructive changes использовать expand-contract: добавить новую схему, переключить код, выдержать период стабильности, затем удалить старое.
+12. Зависимости и выходные артефакты
+Этап
+Зависит от
+Выход
+0. Audit
+—
+Baseline report, карта зависимостей, список рисков.
+1. Core stabilization
+0
+State/approval/audit/error contracts.
+2. Unified Memory
+0, 1
+Memory Manager, adapters, validation report.
+3. LLM Router
+1
+Model Registry, routing policy, telemetry.
+4. Task Engine
+1, 3; интеграция памяти желательна после 2
+Vertical slice, recovery, verifier.
+5. Personality/Proactive
+2, 4
+Identity policy, Initiative Manager, OODA bridge.
+6. Tool Layer
+1, 4
+Tool Registry и enforcement.
+7. UI integration
+4, 5, 6
+Tasks/Memory/Activity UI.
+8. Release hardening
+Все этапы
+Release candidate и acceptance report.
+
+13. Что нельзя делать
+Не удалять старые memory stores до сверки и rollback window.
+Не разрешать LLM вызывать shell напрямую в обход registry.
+Не смешивать OODA и исполнение задач.
+Не давать одному approval покрывать изменяющиеся параметры.
+Не включать GUI automation глобально до тестирования.
+Не объявлять задачу completed по тексту модели.
+Не выпускать автономность без Global Stop и audit trail.
+14. Definition of Done Lyci 3.0
+Unified Memory — единая логическая точка доступа; данные мигрированы и проверены.
+LLM Router выбирает local/cloud согласно capabilities и privacy policy.
+Task Engine выполняет многоэтапные задачи, сохраняет состояние и восстанавливается.
+Verifier подтверждает результат по критериям приёмки.
+OODA создаёт уместные инициативы и не дублирует уведомления.
+Safety Core блокирует действия без разрешений и валидного approval.
+Tool Registry контролирует все инструменты.
+Пользователь управляет задачами, памятью, разрешениями и журналом действий.
+Голос, аватар и чат работают через единое backend state.
+Регрессионные, интеграционные и recovery tests проходят на целевой Windows-среде.
+15. Итоговая рекомендация
+Начинать следует не с максимальной автономности, а с надёжного цикла «план → действие → проверка → сохранение». Первый демонстрационный результат Lyci 3.0 — безопасная автономная задача, которая переживает перезапуск, не дублирует действия и честно сообщает о результате. После этого расширять набор инструментов и инициативность.

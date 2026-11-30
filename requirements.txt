@@ -1,0 +1,62 @@
+# ============================================================
+# Единый список зависимостей «Люси» (пины проверены на Python 3.13, Windows)
+# Использовать ТОЛЬКО этот файл: pip install -r requirements.txt
+# ============================================================
+
+# === LLM ===
+gigachat==0.2.1
+openai==2.46.0
+
+# === Распознавание и синтез речи ===
+SpeechRecognition==3.17.0
+pyaudio==0.2.14
+edge-tts==7.2.8
+numpy==2.4.6
+librosa==0.11.0
+pygame==2.6.1
+soundfile==0.14.0
+# torch и torchaudio ОБЯЗАНЫ быть одной версии (иначе undefined symbol)
+torch==2.12.1
+torchaudio==2.12.1
+torchcodec==0.14.0
+coqui-tts[codec]==0.27.5
+# Silero TTS loads this dynamically from its torch.hub model repository.
+omegaconf==2.3.1
+huggingface_hub==1.21.0
+
+# === RAG + Memory ===
+chromadb==1.5.9
+networkx==3.6.1
+sentence-transformers==5.6.0
+
+# === Сборка ===
+pyinstaller==6.21.0
+
+# === Proactive assistant (OODA + PostgreSQL/pgvector) ===
+asyncpg>=0.32
+APScheduler>=3.11
+PyYAML>=6.0
+httpx>=0.28
+
+# === Desktop UI: HTTP/WebSocket API ===
+fastapi>=0.115
+uvicorn[standard]>=0.30
+
+# === Realtime: зрение рабочего стола ===
+# mss — быстрый захват экрана; Pillow — downscale и dHash;
+# psutil — имя процесса активного окна; OCR — локальный, без облака.
+mss>=10.0.0
+Pillow>=11.0.0
+psutil>=6.0.0
+# Windows OCR (быстрый, с русским языком); RapidOCR — fallback
+winocr>=0.0.15; sys_platform == "win32"
+onnxruntime>=1.20.0
+rapidocr-onnxruntime>=1.4.0
+
+# === Realtime: микрофон, VAD и barge-in ===
+sounddevice>=0.5.1
+silero-vad>=6.0.0
+
+# === Realtime: опционально ===
+# qasync>=0.27.0          # один event loop с Qt (сейчас не используется)
+# faster-whisper>=1.1.0   # локальный STT вместо Google Web Speech

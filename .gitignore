@@ -1,0 +1,44 @@
+# === Секреты и личные данные (НИКОГДА не коммитить) ===
+.env
+lyci_assistant/config.json
+lyci_assistant/secrets/
+lyci_assistant/dialogues/
+lyci_assistant/logs/
+lyci_assistant/databases/user_memory/
+lyci_assistant/databases/lucy_memory/
+lyci_assistant/databases/lucy_experience/
+voices/
+*.wav
+
+# === Артефакты сборки ===
+build/
+dist/
+
+# === Python ===
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# === Тяжёлые модели (скачиваются отдельно) ===
+models/
+
+# === Локальные базы ===
+lyci_assistant/chroma_db/
+
+# User memory and databases
+memory_system/data/
+lyci_assistant/databases/
+
+# === Desktop UI (React + Tauri) ===
+ui/node_modules/
+ui/src-tauri/target/
+ui/src-tauri/gen/schemas/
+ui/src-tauri/resources/backend/*
+!ui/src-tauri/resources/backend/README.md
+ui/src-tauri/resources/runtime/
+ui/src-tauri/resources/voices/
+.pytest_cache/
+.ruff_cache/
+*.log

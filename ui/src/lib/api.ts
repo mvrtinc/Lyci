@@ -176,6 +176,7 @@ export const api = {
   actions: (limit = 50, offset = 0) =>
     get<{ items: ActionLogItem[] }>(`/api/automation/actions?limit=${limit}&offset=${offset}`),
   hitl: (status = "") => get<{ items: HitlItem[] }>(`/api/automation/hitl?status=${encodeURIComponent(status)}`),
+  actionTrace: (id: string) => get<import("./types").ActionTracePayload>(`/api/automation/actions/${encodeURIComponent(id)}/trace`),
   resolveHitl: (id: number, approved: boolean) =>
     post<Record<string, unknown>>(`/api/automation/hitl/${id}`, { approved }),
 

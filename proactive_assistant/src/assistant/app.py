@@ -141,6 +141,10 @@ class Assistant:
             except Exception:  # noqa: BLE001 — прогрев не влияет на остановку
                 log.debug("Фоновый прогрев эмбеддингов завершился с ошибкой")
         self.scheduler.stop()
+        await self.scheduler.drain()
+        await self.orchestrator.tools.drain()
+        if self.orchestrator.tools.audit is not None:
+            await self.orchestrator.tools.audit.close()
         await self._db.close()
         await self.orchestrator.main_llm.aclose()
         await self.orchestrator.cheap_llm.aclose()
@@ -192,23 +196,39 @@ async def create_assistant(
         documents=documents, facts=facts, episodes=episodes,
         goals=goals, tools=tools, notify=notify,
     )
+    from .action_audit import ActionAudit
+    tools.audit = ActionAudit(pool)
+    try:
+        await tools.audit.start()
+    except BaseException:
+        await db.close()
+        await main_llm.aclose()
+        await cheap_llm.aclose()
+        raise
 
-    events = EventBus()
-    scheduler = ProactiveScheduler(
-        cfg, orchestrator, events, user_id=user_id,
-    )
-    if start_scheduler:
-        scheduler.start()
+    try:
+        events = EventBus()
+        scheduler = ProactiveScheduler(
+            cfg, orchestrator, events, user_id=user_id,
+        )
+        if start_scheduler:
+            scheduler.start()
 
-    # Прогрев эмбеддингов идёт фоном: старт движка не ждёт torch/импорт
-    # sentence-transformers (~20 с), а первый `embed()` сам дождётся модели
-    # на внутреннем lock — без гонки и повторной загрузки.
-    warmup_task = asyncio.create_task(
-        _warmup_embeddings(embed_provider), name="embed-warmup",
-    )
+        # Прогрев эмбеддингов идёт фоном: старт движка не ждёт torch/импорт
+        # sentence-transformers (~20 с), а первый `embed()` сам дождётся модели
+        # на внутреннем lock — без гонки и повторной загрузки.
+        warmup_task = asyncio.create_task(
+            _warmup_embeddings(embed_provider), name="embed-warmup",
+        )
 
-    return Assistant(
-        cfg=cfg, pool=pool, orchestrator=orchestrator,
-        scheduler=scheduler, events=events, _db=db,
-        _warmup_task=warmup_task,
-    )
+        return Assistant(
+            cfg=cfg, pool=pool, orchestrator=orchestrator,
+            scheduler=scheduler, events=events, _db=db,
+            _warmup_task=warmup_task,
+        )
+    except BaseException:
+        await tools.audit.close()
+        await db.close()
+        await main_llm.aclose()
+        await cheap_llm.aclose()
+        raise

@@ -20,6 +20,7 @@ import logging
 import sys
 import threading
 from core.requests import RequestCancelled, action_context, check_cancelled, current_request
+from assistant.action_trace import ActionUncertain
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
@@ -116,6 +117,12 @@ class ProactiveBridge:
         try:
             return future.result(timeout)
         except RequestCancelled:
+            raise
+        except ActionUncertain:
+            request = current_request()
+            if request is not None:
+                request.cancel('action_unknown')
+                raise RequestCancelled() from None
             raise
         except concurrent.futures.TimeoutError:
             request = current_request()
@@ -351,10 +358,11 @@ class ProactiveBridge:
                 cfg = replace(cfg, database_dsn=self.database_dsn)
             self._assistant = loop.run_until_complete(
                 create_assistant(
-                    cfg=cfg, notifier=self._notify, start_scheduler=True,
+                    cfg=cfg, notifier=self._notify, start_scheduler=False,
                 ),
             )
             self._register_system_tools()
+            self._assistant.scheduler.start()
             logger.info(
                 "Проактивный движок запущен: PostgreSQL, OODA-цикл, планировщик "
                 "(автономия L%s, бюджет %s/день)",
@@ -404,7 +412,8 @@ class ProactiveBridge:
         web = self.web
         if self._assistant is not None:
             self._assistant.orchestrator.tools.before_execute = check_cancelled
-            self._assistant.orchestrator.tools.execution_context = action_context
+            self._assistant.orchestrator.tools.execution_context = lambda action: action_context(
+                action, journal=getattr(self, 'journal', None))
             self._assistant.orchestrator.memory_should_continue = lambda: (
                 current_request() is None or not current_request().cancelled.is_set())
 
@@ -427,7 +436,12 @@ class ProactiveBridge:
         def spec(name: str, description: str, properties: dict, required: list[str], call: Any) -> Any:
             async def run(p: dict) -> Any:
                 check_cancelled()
-                return await asyncio.to_thread(call, p)
+                task = asyncio.create_task(asyncio.to_thread(call, p))
+                try:
+                    return await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    await task
+                    raise
             return ToolSpec(
                 name=name, description=description,
                 parameters={"type": "object", "required": required,

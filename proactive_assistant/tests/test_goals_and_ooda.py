@@ -143,6 +143,7 @@ class TestOrchestratorModes:
     async def test_ask_mode_enqueues_hitl(self):
         pool = FakePool()
         pool.rows["INSERT INTO hitl_requests"] = {"id": 42}
+        pool.rows['INSERT INTO action_runs'] = {'action_id': 'test'}
         orch = _make_orchestrator(llm_json={
             "understanding": "нужно удалить документ",
             "mode": "ask", "action_type": "delete_document",
@@ -212,7 +213,7 @@ class TestGuardrails:
     @pytest.mark.asyncio
     async def test_proactive_budget_blocks(self):
         pool = FakePool()
-        pool.rows["SELECT count(*)"] = 3  # бюджет исчерпан
+        pool.rows["FROM actions_log"] = 3  # бюджет исчерпан
         orch = _make_orchestrator(llm_json={}, pool=pool)
         reason = await orch._apply_guardrails(
             Observation(user_id=1, text="x", is_proactive=True), "silent", "log_note"
@@ -222,7 +223,7 @@ class TestGuardrails:
     @pytest.mark.asyncio
     async def test_proactive_within_budget_passes(self):
         pool = FakePool()
-        pool.rows["SELECT count(*)"] = 1
+        pool.rows["FROM actions_log"] = 1
         orch = _make_orchestrator(llm_json={}, pool=pool)
         reason = await orch._apply_guardrails(
             Observation(user_id=1, text="x", is_proactive=True), "silent", "log_note"
@@ -240,7 +241,7 @@ class TestGuardrails:
     @pytest.mark.asyncio
     async def test_user_messages_not_budgeted(self):
         pool = FakePool()
-        pool.rows["SELECT count(*)"] = 99  # бюджет исчерпан
+        pool.rows["FROM actions_log"] = 99  # бюджет исчерпан
         orch = _make_orchestrator(llm_json={}, pool=pool)
         reason = await orch._apply_guardrails(
             Observation(user_id=1, text="x", is_proactive=False), "silent", "log_note"

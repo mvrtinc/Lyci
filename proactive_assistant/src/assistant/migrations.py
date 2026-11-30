@@ -9,6 +9,35 @@ MIGRATIONS = (
             resolved_by = 'migration'
         WHERE status = 'pending' AND (action_hash IS NULL OR expires_at IS NULL);
     """),
+    (2, """
+        CREATE TABLE IF NOT EXISTS action_runs (
+            action_id TEXT PRIMARY KEY, correlation_id TEXT NOT NULL, request_id TEXT,
+            user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            action_type TEXT NOT NULL, action_hash TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('proposed','awaiting_approval','approved','running','completed','failed','rejected','expired','unknown')),
+            is_proactive BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+        CREATE INDEX IF NOT EXISTS action_runs_correlation ON action_runs(user_id,correlation_id);
+        CREATE TABLE IF NOT EXISTS action_events (
+            id BIGSERIAL PRIMARY KEY,
+            action_id TEXT NOT NULL REFERENCES action_runs(action_id),
+            correlation_id TEXT NOT NULL, user_id BIGINT NOT NULL,
+            kind TEXT NOT NULL, approval_id BIGINT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+        CREATE INDEX IF NOT EXISTS action_events_action ON action_events(action_id,id);
+        ALTER TABLE hitl_requests ADD COLUMN IF NOT EXISTS action_id TEXT;
+        ALTER TABLE hitl_requests ADD COLUMN IF NOT EXISTS correlation_id TEXT;
+        ALTER TABLE hitl_requests ADD COLUMN IF NOT EXISTS request_id TEXT;
+        ALTER TABLE hitl_requests ADD COLUMN IF NOT EXISTS is_proactive BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE IF EXISTS actions_log ADD COLUMN IF NOT EXISTS action_id TEXT;
+        ALTER TABLE IF EXISTS actions_log ADD COLUMN IF NOT EXISTS correlation_id TEXT;
+        ALTER TABLE IF EXISTS actions_log ADD COLUMN IF NOT EXISTS request_id TEXT;
+        UPDATE hitl_requests SET status='expired', resolved_at=clock_timestamp(),resolved_by='migration'
+        WHERE status='pending' AND (action_id IS NULL OR correlation_id IS NULL);
+    """),
 )
 
 

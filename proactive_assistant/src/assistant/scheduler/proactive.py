@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import logging
+import asyncio
+from functools import wraps
 from typing import Any, Awaitable, Callable
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -22,11 +24,26 @@ from apscheduler.triggers.cron import CronTrigger
 from ..config import AppConfig
 from ..logging_setup import log_extra, metrics
 from ..ooda.orchestrator import Observation, OODAOrchestrator
+from ..action_trace import ActionTrace, trace_scope
+from ..approvals import ActionSnapshot
+from uuid import uuid4
 
 log = logging.getLogger(__name__)
 
 # Тип обработчика события: имя события -> полезная нагрузка
 EventHandler = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+def tracked_job(function):
+    @wraps(function)
+    async def wrapped(self, *args, **kwargs):
+        task = asyncio.current_task()
+        self._running.add(task)
+        try:
+            return await function(self, *args, **kwargs)
+        finally:
+            self._running.discard(task)
+    return wrapped
 
 
 class EventBus:
@@ -70,6 +87,7 @@ class ProactiveScheduler:
         self.user_id = user_id
         self.morning_brief = morning_brief
         self.scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
+        self._running: set = set()
 
     # -- запуск ------------------------------------------------------------
 
@@ -124,8 +142,15 @@ class ProactiveScheduler:
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
 
+    async def drain(self):
+        await asyncio.sleep(0)
+        tasks = [task for task in self._running if task is not asyncio.current_task()]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     # -- временные триггеры -------------------------------------------------
 
+    @tracked_job
     async def _morning_check(self) -> None:
         """Утро: показать незавершенки и предложить шаг."""
         goals = await self.orchestrator.goals.list(self.user_id)
@@ -137,6 +162,7 @@ class ProactiveScheduler:
         log.info(log_extra("trigger", name="morning_check", open_goals=len(goals)))
         await self.orchestrator.handle(obs)
 
+    @tracked_job
     async def _weekly_digest(self) -> None:
         obs = Observation(
             user_id=self.user_id,
@@ -148,6 +174,7 @@ class ProactiveScheduler:
 
     # -- staleness ----------------------------------------------------------
 
+    @tracked_job
     async def _staleness_scan(self) -> None:
         """Напомнить о целях, которые «простаивают» дольше N дней."""
         stale = await self.orchestrator.goals.stale(
@@ -166,7 +193,17 @@ class ProactiveScheduler:
         log.info(log_extra("trigger", name="staleness_scan", stale=len(stale)))
         await self.orchestrator.handle(obs)
 
+    @tracked_job
     async def _consolidate_memory(self) -> None:
+        audit = getattr(self.orchestrator.tools, 'audit', None)
+        if audit is None:
+            return await self._consolidate()
+        with trace_scope(ActionTrace(str(uuid4()), is_proactive=True), action=True) as trace:
+            snapshot = ActionSnapshot.capture('memory_consolidation', {})
+            async with audit.operation(trace, self.user_id, snapshot.action_type, snapshot.action_hash):
+                await self._consolidate()
+
+    async def _consolidate(self) -> None:
         """Дедупликация/консолидация фактов — чисто фоновая задача."""
         merged = await self.orchestrator.facts.consolidate(self.user_id)
         await self.orchestrator.documents.reembed_missing()
@@ -174,6 +211,7 @@ class ProactiveScheduler:
 
     # -- событийные триггеры -------------------------------------------------
 
+    @tracked_job
     async def _on_task_event(self, payload: dict[str, Any]) -> None:
         """Смена статуса задачи во внешней системе."""
         obs = Observation(
@@ -183,6 +221,7 @@ class ProactiveScheduler:
         )
         await self.orchestrator.handle(obs)
 
+    @tracked_job
     async def _on_git_event(self, payload: dict[str, Any]) -> None:
         """Новый коммит: возможно, цель закрыта — предложить обновить статус."""
         obs = Observation(

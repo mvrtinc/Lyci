@@ -50,3 +50,23 @@ def test_approval_cannot_authorize_other_parameters():
     assert not manager.wait(request_id, changed)
     assert not manager.wait(request_id, snapshot)
     manager.discard(request_id)
+
+
+def test_failed_decision_write_does_not_wake_or_authorize_worker():
+    transitions = []
+
+    def save(identifier, state):
+        if state == 'approved':
+            raise OSError('disk full')
+        transitions.append(state)
+
+    manager = ApprovalManager()
+    snapshot = ActionSnapshot.capture('write', {})
+    identifier = manager.create(snapshot, 120, transition=save)
+    with pytest.raises(OSError):
+        manager.resolve(identifier, True)
+    assert manager._pending[identifier].status == 'pending'
+    assert not manager._pending[identifier].event.is_set()
+    assert manager.resolve(identifier, False)
+    assert not manager.wait(identifier, snapshot)
+    assert transitions == ['pending', 'rejected']

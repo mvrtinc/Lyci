@@ -78,6 +78,21 @@ def build(dev_mode: bool = True, ui_dist: Path | None = None) -> TestClient:
     return TestClient(create_app(FakeService(dev_mode), ui_dist=ui_dist))
 
 
+def test_action_history_requires_authentication_and_valid_uuid():
+    from uuid import uuid4
+
+    class Service(FakeService):
+        async def action_trace(self, identifier):
+            return {'action_id': identifier}
+
+    with TestClient(create_app(Service())) as client:
+        identifier = str(uuid4())
+        path = f'/api/automation/actions/{identifier}/trace'
+        assert client.get(path).status_code == 401
+        assert client.get('/api/automation/actions/not-a-uuid/trace', headers={'X-Lyci-Token': TOKEN}).status_code == 422
+        assert client.get(path, headers={'X-Lyci-Token': TOKEN}).json() == {'action_id': identifier}
+
+
 def auth() -> dict[str, str]:
     return {"X-Lyci-Token": TOKEN}
 

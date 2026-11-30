@@ -19,6 +19,7 @@ from typing import Callable, Iterator
 from uuid import uuid4
 
 from core.request_journal import RequestJournal
+from core.security import ActionTrace, ActionUncertain, trace_scope
 
 logger = logging.getLogger("lucy.requests")
 
@@ -108,35 +109,48 @@ def check_cancelled() -> None:
         request.check()
 
 
+_action_scope: ContextVar[dict | None] = ContextVar('local_action_scope', default=None)
+
+
 @contextmanager
-def action_context(action: str):
-    """Commit intent before a side effect; exceptions leave an unknown outcome."""
+def action_context(action: str, *, journal=None):
+    """One durable action scope, including nested desktop tool wrappers."""
     request = current_request()
     check_cancelled()
-    journal = request.journal if request is not None else None
+    nested = _action_scope.get()
+    if nested is not None:
+        yield nested
+        return
+    journal = request.journal if request is not None else journal
+
     def persist(function, *args):
         try:
             return function(*args)
         except Exception:
-            # Stop fallback paths from repeating an operation whose durable
-            # outcome could not be recorded. Ownership stays until drain.
-            request.cancelled.set()
-            request.cancel_reason = 'journal_error'
-            raise RequestCancelled() from None
+            if request is not None:
+                request.cancelled.set()
+                request.cancel_reason = 'journal_error'
+                raise RequestCancelled() from None
+            raise ActionUncertain('Не удалось сохранить состояние действия') from None
 
-    identifier = persist(journal.start_action, request.request_id, action) if journal is not None else None
-    outcome = {'state': 'completed'}
-    try:
-        yield outcome
-    except BaseException:
-        if journal is not None:
-            persist(journal.finish_action, request.request_id, identifier, 'unknown')
-            request.cancelled.set()
-            request.cancel_reason = request.cancel_reason or 'action_unknown'
-        raise
-    else:
-        if journal is not None:
-            persist(journal.finish_action, request.request_id, identifier, outcome['state'])
+    with trace_scope(action=True) as trace:
+        identifier = persist(journal.start_action, trace.correlation_id, action, trace.action_id) if journal is not None else None
+        outcome = {'state': 'completed'}
+        token = _action_scope.set(outcome)
+        try:
+            yield outcome
+        except BaseException:
+            if journal is not None:
+                persist(journal.finish_action, trace.correlation_id, identifier, 'unknown')
+                if request is not None:
+                    request.cancelled.set()
+                    request.cancel_reason = request.cancel_reason or 'action_unknown'
+            raise
+        else:
+            if journal is not None:
+                persist(journal.finish_action, trace.correlation_id, identifier, outcome['state'])
+        finally:
+            _action_scope.reset(token)
 
 
 def recorded_action(action: str):
@@ -157,7 +171,8 @@ def recorded_action(action: str):
 def request_context(request: Request) -> Iterator[None]:
     token = _current.set(request)
     try:
-        yield
+        with trace_scope(ActionTrace(request.request_id, request_id=request.request_id)):
+            yield
     finally:
         _current.reset(token)
 

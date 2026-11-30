@@ -41,6 +41,8 @@ from config import (
 )
 from gui.animations import emotion_from_text
 from core.security import ActionSnapshot, ApprovalManager, register_secret
+from assistant.action_trace import current_trace, trace_scope
+from assistant.action_audit import ActionAudit
 from core.requests import (
     RequestAlreadySeen, RequestBusy, RequestCancelled, RequestRuntime,
     check_cancelled, current_request,
@@ -244,7 +246,8 @@ async def _db_actions(pool: Any, limit: int, offset: int) -> list[dict]:
     rows = await pool.fetch(
         """
         SELECT id, goal_id, mode, action_type, params, result, status,
-               error, is_proactive, created_at
+               error, is_proactive, created_at, action_id, correlation_id, request_id,
+               (SELECT state FROM action_runs r WHERE r.action_id=actions_log.action_id) AS execution_state
         FROM actions_log WHERE user_id = $1
         ORDER BY created_at DESC LIMIT $2 OFFSET $3
         """,
@@ -264,7 +267,7 @@ async def _db_hitl(pool: Any, status: str) -> list[dict]:
 
     rows = await pool.fetch(
         """
-        SELECT id, action_type, params, reason, status, created_at, resolved_at
+        SELECT id, action_type, params, reason, status, created_at, resolved_at,action_id,correlation_id,request_id
         FROM hitl_requests
         WHERE user_id = $1 AND ($2::text IS NULL OR status = $2)
         ORDER BY created_at DESC LIMIT 50
@@ -417,6 +420,10 @@ class ApiService:
     # -- подтверждения файловых операций ---------------------------------
 
     def confirm(self, action: str, target: str, preview: str) -> bool:
+        with trace_scope(action=True):
+            return self._confirm(action, target, preview)
+
+    def _confirm(self, action: str, target: str, preview: str) -> bool:
         """Синхронное подтверждение для FileManager/SystemController.
 
         Вызывается из рабочего потока ассистента: ждём решение пользователя
@@ -424,12 +431,18 @@ class ApiService:
         """
         check_cancelled()
         snapshot = ActionSnapshot.capture(action, {"target": target, "preview": preview})
-        request_id = self.approvals.create(snapshot, CONFIRM_TIMEOUT_S)
+        trace = current_trace()
+        snapshot = replace(snapshot, trace=trace)
+        journal = self.requests.journal
+        transition = (lambda identifier, state: journal.approval_transition(
+            identifier, trace.action_id, trace.correlation_id, state)) if journal is not None else None
+        request_id = self.approvals.create(snapshot, CONFIRM_TIMEOUT_S, transition=transition)
         try:
             self.events.publish("confirm.request", {
                 "id": request_id, "action": action,
                 "target": target, "preview": preview,
                 "expires_at": time.time() + CONFIRM_TIMEOUT_S,
+                **{key: value for key, value in trace.payload().items() if key != 'request_id'},
             })
             request = current_request()
             if request is None:
@@ -439,14 +452,18 @@ class ApiService:
                 request.check()
                 return allowed
         finally:
-            self.approvals.discard(request_id)
-            self.events.publish("confirm.resolved", {"id": request_id})
+            try:
+                self.approvals.discard(request_id)
+            finally:
+                self.events.publish("confirm.resolved", {"id": request_id, **{key: value for key, value in trace.payload().items() if key != 'request_id'}})
 
     def resolve_confirm(self, request_id: str, approved: bool) -> bool:
+        trace = self.approvals.identity(request_id)
         if not self.approvals.resolve(request_id, approved):
             return False
         self.events.publish("confirm.resolved", {
             "id": request_id, "approved": bool(approved),
+            **(trace.payload() if trace else {}),
         })
         return True
 
@@ -1132,6 +1149,18 @@ class ApiService:
     async def actions(self, limit: int, offset: int) -> list[dict]:
         return _jsonable(await self._db(lambda pool: _db_actions(pool, limit, offset)))
 
+    async def action_trace(self, action_id: str) -> dict:
+        local = self.requests.journal.action_trace(action_id) if self.requests.journal is not None else {'actions': [], 'approvals': [], 'events': []}
+        remote = None
+        try:
+            remote = await self._db(lambda pool: ActionAudit(pool).trace(USER_ID, action_id))
+        except BackendNotReady:
+            if not local['actions'] and not local['approvals']:
+                raise
+        if remote is None and not local['actions'] and not local['approvals']:
+            raise HTTPException(404, 'Действие не найдено')
+        return _jsonable({'action': remote, 'local': local})
+
     async def hitl(self, status: str = "pending") -> list[dict]:
         return _jsonable(await self._db(lambda pool: _db_hitl(pool, status)))
 
@@ -1146,6 +1175,7 @@ class ApiService:
             self.events.publish("hitl.resolved", {
                 "id": request_id, "approved": result.get("status") == "approved",
                 "status": result.get("status"), "result": result,
+                **{key: result[key] for key in ('action_id','correlation_id','request_id') if result.get(key)},
             })
         return result
 

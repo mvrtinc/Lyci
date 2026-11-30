@@ -10,6 +10,7 @@ runtime.json
 *.sqlite3
 *.sqlite3-*
 *.sqlite3.lock
+*.sqlite3.*
 lyci_assistant/config.json
 lyci_assistant/secrets/
 lyci_assistant/dialogues/

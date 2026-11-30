@@ -16,6 +16,7 @@ import { api } from "../lib/api";
 import { formatDateTime, relativeTime } from "../lib/format";
 import type { ActionLogItem, AutomationJob, AutonomyPayload, HitlItem } from "../lib/types";
 import { Button, EmptyState, Field, Slider, Spinner } from "../components/ui";
+import { ActionHistory, actionStateLabel } from "../components/ActionHistory";
 
 const LEVELS = [
   { level: 0, label: "L0 · только предложения", hint: "Любое действие требует подтверждения." },
@@ -304,6 +305,7 @@ export function AutomationSettings({
                   </div>
                   <span className="shrink-0 text-[10px] text-faint">{formatDateTime(item.created_at)}</span>
                 </div>
+                {item.action_id && <ActionHistory id={item.action_id} />}
                 <div className="mt-2 flex gap-2">
                   <Button
                     variant="primary"
@@ -346,26 +348,30 @@ export function AutomationSettings({
           <EmptyState
             icon={<Activity size={18} />}
             title="Журнал пуст"
-            hint="Действия OODA и вызовы инструментов появятся в actions_log."
+            hint="Здесь появится история действий и подтверждений."
           />
         ) : (
           <div className="max-h-72 space-y-1 overflow-auto">
             {actions.map((item) => (
-              <div key={item.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11px] hover:bg-soft/40">
+              <div key={item.id} className="rounded-lg px-2 py-1.5 text-[11px] hover:bg-soft/40">
+                <div className="flex items-center gap-2">
                 <span
                   className={
-                    item.status === "succeeded"
+                    (item.execution_state || item.status) === "completed" || (!item.execution_state && item.status === "succeeded")
                       ? "text-success"
-                      : item.status === "failed" || item.status === "rejected"
+                      : ["failed", "rejected", "expired"].includes(item.execution_state || item.status)
                         ? "text-danger"
                         : "text-warn"
                   }
                 >
-                  {item.status === "succeeded" ? <Check size={11} /> : <AlertTriangle size={11} />}
+                  {(item.execution_state || item.status) === "completed" || (!item.execution_state && item.status === "succeeded") ? <Check size={11} /> : <AlertTriangle size={11} />}
                 </span>
                 <span className="min-w-0 flex-1 truncate font-mono text-dim">{item.action_type}</span>
                 {item.is_proactive && <span className="chip px-1.5 py-0 text-[9px]">proactive</span>}
                 <span className="shrink-0 text-[10px] text-faint">{relativeTime(item.created_at)}</span>
+                </div>
+                {item.execution_state && <p className={item.execution_state === "unknown" ? "text-warn" : "text-dim"}>{actionStateLabel(item.execution_state)}</p>}
+                {item.action_id && <ActionHistory id={item.action_id} />}
               </div>
             ))}
           </div>

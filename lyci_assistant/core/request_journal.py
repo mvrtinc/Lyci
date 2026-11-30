@@ -54,12 +54,27 @@ class RequestJournal:
     def _initialize(self) -> None:
         with self._transaction() as db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise RuntimeError('Неподдерживаемая версия журнала запросов')
+            if version == 1:
+                backup = self.path.with_suffix(self.path.suffix + '.v1.bak')
+                if backup.exists():
+                    backup = self.path.with_suffix(self.path.suffix + '.v1.' + uuid4().hex + '.bak')
+                if not backup.exists():
+                    with sqlite3.connect(backup) as saved:
+                        db.backup(saved)
+                        assert saved.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
+                        with sqlite3.connect(':memory:') as restored:
+                            saved.backup(restored)
+                            assert restored.execute('SELECT COUNT(*) FROM requests').fetchone()[0] == db.execute('SELECT COUNT(*) FROM requests').fetchone()[0]
             db.execute('CREATE TABLE IF NOT EXISTS requests (request_id TEXT PRIMARY KEY, turn_id INTEGER NOT NULL, state TEXT NOT NULL, payload TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\')), kind TEXT NOT NULL, request_id TEXT NOT NULL, action_id TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS actions (action_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS actions_request ON actions(request_id)')
+            db.execute('CREATE TABLE IF NOT EXISTS approvals (approval_id TEXT PRIMARY KEY, action_id TEXT NOT NULL, correlation_id TEXT NOT NULL, state TEXT NOT NULL)')
+            for row in db.execute("SELECT * FROM approvals WHERE state IN ('pending','approved')").fetchall():
+                db.execute("UPDATE approvals SET state='expired' WHERE approval_id=?", (row['approval_id'],))
+                db.execute('INSERT INTO events(kind,request_id,action_id) VALUES(?,?,?)', ('approval.expired', row['correlation_id'], row['action_id']))
             for row in db.execute("SELECT payload FROM requests WHERE state IN ('running','cancelling')").fetchall():
                 payload = json.loads(row['payload'])
                 payload.update(state='interrupted', duration_ms=None, recovery_reason='process_restart')
@@ -67,7 +82,7 @@ class RequestJournal:
             for row in db.execute("SELECT action_id, request_id FROM actions WHERE state='running'").fetchall():
                 db.execute("UPDATE actions SET state='unknown' WHERE action_id=?", (row['action_id'],))
                 db.execute('INSERT INTO events(kind,request_id,action_id) VALUES(?,?,?)', ('action.unknown', row['request_id'], row['action_id']))
-            db.execute('PRAGMA user_version=1')
+            db.execute('PRAGMA user_version=2')
 
     @staticmethod
     def _write(db, kind: str, payload: dict, *, insert: bool = False) -> None:
@@ -93,8 +108,8 @@ class RequestJournal:
         with self._transaction() as db:
             return db.execute('SELECT COALESCE(MAX(turn_id),0) FROM requests').fetchone()[0]
 
-    def start_action(self, request_id: str, action: str) -> str:
-        action_id = str(uuid4())
+    def start_action(self, request_id: str, action: str, action_id: str | None = None) -> str:
+        action_id = action_id or str(uuid4())
         with self._transaction() as db:
             db.execute('INSERT INTO actions VALUES(?,?,?,?)', (action_id, request_id, action, 'running'))
             db.execute('INSERT INTO events(kind,request_id,action_id) VALUES(?,?,?)', ('action.started', request_id, action_id))
@@ -112,3 +127,18 @@ class RequestJournal:
     def close(self) -> None:
         with self._lock:
             self._owner.close()
+
+    def approval_transition(self, approval_id, action_id, correlation_id, state):
+        with self._transaction() as db:
+            if state == 'pending':
+                db.execute('INSERT INTO approvals VALUES(?,?,?,?)', (approval_id, action_id, correlation_id, state))
+            else:
+                db.execute('UPDATE approvals SET state=? WHERE approval_id=? AND action_id=?', (state, approval_id, action_id))
+            db.execute('INSERT INTO events(kind,request_id,action_id) VALUES(?,?,?)', ('approval.' + state, correlation_id, action_id))
+
+    def action_trace(self, action_id):
+        with self._transaction() as db:
+            actions = [dict(row) for row in db.execute('SELECT action_id,request_id AS correlation_id,action,state FROM actions WHERE action_id=?', (action_id,))]
+            approvals = [dict(row) for row in db.execute('SELECT * FROM approvals WHERE action_id=?', (action_id,))]
+            events = [dict(row) for row in db.execute('SELECT seq,created_at,kind FROM events WHERE action_id=? ORDER BY seq', (action_id,))]
+            return {'actions': actions, 'approvals': approvals, 'events': events}

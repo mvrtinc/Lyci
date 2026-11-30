@@ -1,5 +1,6 @@
 """Restart and storage faults must never replay desktop side effects."""
 import os
+import asyncio
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -276,5 +277,75 @@ def test_api_exposes_recovered_state_and_actions_without_restarting_work(tmp_pat
         assert state['actions'][0]['state'] == 'unknown'
         assert service.cancel_turn('interrupted')['state'] == 'interrupted'
         assert runtime.snapshot() is None
+    finally:
+        journal.close()
+
+
+@pytest.mark.asyncio
+async def test_file_permission_is_durable_before_effect_and_shares_action_identity(tmp_path):
+    from test_requests import service_fixture
+
+    journal = RequestJournal(tmp_path / 'journal.sqlite3')
+    service, assistant, events, _, _ = service_fixture(None)
+    service.requests.journal = journal
+    files = FileManager(tmp_path, confirm_callback=service.confirm)
+    assistant.generate_reply = lambda text: str(files.create_file('approved.txt', 'private content'))
+    task = asyncio.create_task(service.run_turn('write'))
+    try:
+        for _ in range(200):
+            if events.snapshot()['confirms']:
+                break
+            await asyncio.sleep(0.005)
+        confirmation = events.snapshot()['confirms'][0]
+        trace = journal.action_trace(confirmation['action_id'])
+        assert trace['approvals'][0]['state'] == 'pending'
+        assert confirmation['correlation_id'] == service.requests.snapshot()['request_id']
+        assert not (tmp_path / 'approved.txt').exists()
+        assert service.resolve_confirm(confirmation['id'], True)
+        assert (await task)['state'] == 'completed'
+        trace = journal.action_trace(confirmation['action_id'])
+        assert trace['actions'][0]['state'] == 'completed'
+        assert trace['approvals'][0]['state'] == 'consumed'
+        assert [event['kind'] for event in trace['events']] == ['action.started', 'approval.pending', 'approval.approved', 'approval.consumed', 'action.completed']
+        assert (tmp_path / 'approved.txt').read_text() == 'private content'
+        assert not service.resolve_confirm(confirmation['id'], True)
+    finally:
+        if not task.done():
+            service.requests.cancel(service.requests.snapshot()['request_id'])
+            await task
+        journal.close()
+
+
+def test_local_permission_is_not_restored_as_authorized_after_restart(tmp_path):
+    path = tmp_path / 'journal.sqlite3'
+    journal = RequestJournal(path)
+    action_id = journal.start_action('correlation', 'write')
+    journal.approval_transition('permission', action_id, 'correlation', 'pending')
+    journal.approval_transition('permission', action_id, 'correlation', 'approved')
+    journal.close()
+    journal = RequestJournal(path)
+    try:
+        trace = journal.action_trace(action_id)
+        assert trace['actions'][0]['state'] == 'unknown'
+        assert trace['approvals'][0]['state'] == 'expired'
+    finally:
+        journal.close()
+
+
+def test_v1_journal_is_backed_up_and_restored_before_expand_migration(tmp_path):
+    path = tmp_path / 'journal.sqlite3'
+    journal = RequestJournal(path)
+    runtime = RequestRuntime(journal=journal)
+    runtime.execute(runtime.begin(request_id='old-id'), lambda: None)
+    journal.close()
+    with sqlite3.connect(path) as db:
+        db.execute('DROP TABLE approvals')
+        db.execute('PRAGMA user_version=1')
+    journal = RequestJournal(path)
+    try:
+        assert journal.snapshot('old-id')['state'] == 'completed'
+        with sqlite3.connect(path.with_suffix('.sqlite3.v1.bak')) as backup:
+            assert backup.execute('PRAGMA user_version').fetchone()[0] == 1
+            assert backup.execute('SELECT request_id FROM requests').fetchone()[0] == 'old-id'
     finally:
         journal.close()

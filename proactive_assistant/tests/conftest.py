@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from typing import Any
+from contextlib import asynccontextmanager
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -55,6 +56,12 @@ class FakePool:
             if key in query:
                 return value
         return None
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    transaction = acquire
 
     async def fetchval(self, query: str, *args: Any) -> Any:
         self.queries.append((query, args))

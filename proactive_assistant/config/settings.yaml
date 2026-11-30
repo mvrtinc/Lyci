@@ -51,6 +51,8 @@ autonomy:
     - git_push
 
 memory:
+  read_mode: unified              # legacy / shadow / unified; запись остаётся в текущих stores
+  episode_min_similarity: 0.19    # отсекает нерелевантные эпизоды при поиске по смыслу
   fact_confidence_threshold: 0.55   # факты ниже порога не сохраняются
   consolidation_similarity: 0.88    # cosine-similarity >= => дубликат, консолидируем
   episode_min_importance: 0.3       # эпизоды ниже порога не сохраняются

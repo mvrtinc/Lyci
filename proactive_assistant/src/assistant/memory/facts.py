@@ -17,7 +17,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import asyncpg
 
@@ -163,13 +163,22 @@ class FactStore:
 
     # -- хранение + дедупликация ------------------------------------------
 
-    async def store(self, facts: list[ExtractedFact], user_id: int, *, source: str = "dialog") -> int:
+    async def store(self, facts: list[ExtractedFact], user_id: int, *, source: str = "dialog", should_continue: Callable[[], bool] | None = None) -> int:
         """Сохранить факты с дедупликацией: конфликт по (user_id, fact_norm)
         обновляет существующую запись вместо создания дубликата."""
         saved = 0
         for f in facts:
+            if should_continue is not None and not should_continue():
+                break
             norm = normalize_fact(f.fact)
-            embedding = await self.llm.embed_one(f.fact)
+            try:
+                embedding = await self.llm.embed_one(f.fact)
+            except Exception:
+                # A relational fact must survive an unavailable vector encoder.
+                log.warning('Эмбеддинги недоступны: факт сохранится без вектора')
+                embedding = None
+            if should_continue is not None and not should_continue():
+                break
             row = await self.pool.fetchrow(
                 """
                 INSERT INTO memory_facts (user_id, subject, fact, fact_norm, embedding,
@@ -183,7 +192,7 @@ class FactStore:
                 RETURNING (xmax = 0) AS inserted
                 """,
                 user_id, f.subject, redact(f.fact), norm,
-                json.dumps(embedding), f.confidence, source,
+                json.dumps(embedding) if embedding else None, f.confidence, source,
             )
             if row["inserted"]:
                 saved += 1
@@ -248,6 +257,13 @@ class FactStore:
         return merged
 
     # -- поиск (используется RAG-модулем) ----------------------------------
+
+    async def recent(self, user_id: int, *, limit: int = 5, min_confidence: float = 0.55) -> list[dict[str, Any]]:
+        """Relational fallback: facts remain readable without an encoder."""
+        rows = await self.pool.fetch('''SELECT id,subject,fact,confidence,source,last_seen_at
+            FROM memory_facts WHERE user_id=$1 AND superseded_by IS NULL AND confidence >= $2
+            ORDER BY confidence DESC,last_seen_at DESC,id DESC LIMIT $3''', user_id, min_confidence, limit)
+        return [dict(row) for row in rows]
 
     async def search(
         self, query_embedding: list[float], user_id: int, *, limit: int = 5, min_confidence: float = 0.4

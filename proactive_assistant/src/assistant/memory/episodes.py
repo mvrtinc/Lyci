@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Callable
 
 import asyncpg
 
@@ -30,7 +30,8 @@ class EpisodeStore:
         self.pool = pool
 
     async def summarize_and_store(
-        self, dialog: str, user_id: int, *, kind: str = "dialog", goal_ids: list[int] | None = None
+        self, dialog: str, user_id: int, *, kind: str = "dialog", goal_ids: list[int] | None = None,
+        should_continue: Callable[[], bool] | None = None,
     ) -> int | None:
         """Сделать выжимку диалога (дешёвая LLM) и сохранить эпизод.
 
@@ -38,7 +39,7 @@ class EpisodeStore:
         Фоновая задача — не бросает исключение.
         """
         clean = redact(dialog)
-        if not clean.strip():
+        if not clean.strip() or (should_continue is not None and not should_continue()):
             return None
         try:
             raw = await self.llm.chat_json(
@@ -53,18 +54,24 @@ class EpisodeStore:
             metrics.incr("memory.episode_errors")
             return None
 
-        if not summary or importance < self.cfg.episode_min_importance:
+        if not summary or importance < self.cfg.episode_min_importance or (should_continue is not None and not should_continue()):
             metrics.incr("memory.episode_skipped")
             return None
 
-        embedding = await self.llm.embed_one(summary)
+        try:
+            embedding = await self.llm.embed_one(summary)
+        except Exception:
+            log.warning('Эмбеддинги недоступны: эпизод сохранится без вектора')
+            embedding = None
+        if should_continue is not None and not should_continue():
+            return None
         row = await self.pool.fetchrow(
             """
             INSERT INTO episodes (user_id, summary, kind, importance, embedding, metadata)
             VALUES ($1, $2, $3, $4, $5::vector, $6)
             RETURNING id
             """,
-            user_id, summary, kind, importance, json.dumps(embedding),
+            user_id, summary, kind, importance, json.dumps(embedding) if embedding else None,
             json.dumps({"goal_ids": goal_ids or raw.get("goal_ids", [])}),
         )
         metrics.incr("memory.episodes_stored")

@@ -15,6 +15,7 @@
 - `lyci_assistant/realtime/`: отдельный asyncio-loop, STT/генерация/TTS, barge-in.
 - `proactive_assistant/src/assistant/`: PostgreSQL/OODA/инструменты и подтверждения.
 - Планировщик запускать после установки lifecycle hooks и внутри работающего loop моста; наличие asyncio-loop в потоке само по себе недостаточно. Регрессия: `test_scheduler_starts_on_running_bridge_loop_after_hooks_are_installed`.
+- Перед общей отменой фоновых asyncio-задач моста дождаться `tools.drain()`: отмена самого shielded to_thread Task не останавливает его ОС-поток. Регрессия: `test_bridge_shutdown_drains_native_tool_before_cancelling_loop_tasks`.
 - `ui/`: React/Zustand; `ui/src-tauri/`: оболочка Windows. Продакшен-интерфейс отдаёт backend из `backend/ui`.
 
 ## Данные и безопасность

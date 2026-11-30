@@ -19,6 +19,7 @@
 ## Данные и безопасность
 
 - Никогда не публиковать config.json пользователя, .env, ключи, DSN, DPAPI-строки, память, диалоги, логи, профили и дампы БД. Следить также за уже отслеживаемыми Git файлами.
+- `voices/` содержит локальные аудиообразцы. Не публиковать их в исходниках или бинарных релизах. `build_exe.py --prepare` очищает только их сборочную копию; оригиналы сохраняет. Перед публичной упаковкой выполнять prepare и verify_public_voices().
 - Профиль EXE: `%LOCALAPPDATA%/Lyci/profile`; runtime: `%LOCALAPPDATA%/Lyci/runtime.json`. Проверки запускаются с отдельными `LYCI_DATA_DIR` и `LYCI_RUNTIME_FILE`.
 - Сохранять выбранный пользователем движок и голос. Не включать микрофон и реальные облачные запросы ради smoke-тестов.
 - Отмена не откатывает выполненные операции. Не повторять POST/инструменты автоматически при потере ответа, переключении модели или неизвестном результате после перезапуска.
@@ -28,7 +29,7 @@
 ## Проверки и сборка
 
 - Python 3.13; `python -m pytest -q`; для PostgreSQL нужен `LYCI_TEST_DATABASE_URL`. Не печатать DSN или credentials при настройке окружения.
-- `npm --prefix ui test`, `npm --prefix ui run build`, Ruff, `git diff --check`. Последний полный прогон: 293 Python-теста и 15 тестов интерфейса.
+- `npm --prefix ui test`, `npm --prefix ui run build`, Ruff, `git diff --check`. Последний полный прогон: 294 Python-теста и 15 тестов интерфейса (перед публикацией добавлена проверка исключения личных аудиообразцов).
 - `python build_exe.py --stage-ui --pyinstaller`; сборка backend может занимать много минут. Не менять код во время упаковки и не публиковать непроверенную сборку.
 - Полный конвейер: `python build_exe.py`. Сборка Tauri требует MSVC/Windows SDK; пользоваться `msvc_environment()` из build_exe.py.
 - Backend: `dist/lyci-server`; ресурсы установщика: `ui/src-tauri/resources/runtime`; portable: `dist/Lyci`; NSIS: `ui/src-tauri/target/release/bundle/nsis`.

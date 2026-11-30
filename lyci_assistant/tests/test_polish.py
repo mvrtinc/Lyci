@@ -151,13 +151,29 @@ def test_prepare_excludes_user_data_and_secrets(tmp_path, monkeypatch):
     settings.write_text('database:\n  dsn: "secret-value"\n')
     monkeypatch.setattr(build_exe, "ROOT", tmp_path)
     monkeypatch.setattr(build_exe, "BACKEND_RES", backend)
+    voice_resources = tmp_path / "ui/src-tauri/resources/voices"
+    voice_resources.mkdir(parents=True)
+    (voice_resources / "previous.wav").write_bytes(b"private cached recording")
+    (tmp_path / "voices").mkdir()
+    (tmp_path / "voices/private.wav").write_bytes(b"keep private recording")
+    monkeypatch.setattr(build_exe, "VOICES_RES", voice_resources)
     build_exe.prepare()
     assert json.loads((backend / "config.json").read_text()) == {"tts_engine": "edge"}
     assert "secret-value" not in (backend / "config/settings.yaml").read_text()
     assert not (backend / "databases").exists()
     assert original.read_text() == "keep me"
+    assert list(voice_resources.iterdir()) == []
+    assert (tmp_path / "voices/private.wav").read_bytes() == b"keep private recording"
     with pytest.raises(ValueError):
         build_exe.remove_generated(original.parent)
+
+
+def test_public_bundle_rejects_cached_voice_recordings(tmp_path, monkeypatch):
+    monkeypatch.setattr(build_exe, "VOICES_RES", tmp_path)
+    build_exe.verify_public_voices()
+    (tmp_path / "reference.wav").write_bytes(b"personal recording")
+    with pytest.raises(RuntimeError, match="--prepare"):
+        build_exe.verify_public_voices()
 
 
 @pytest.mark.asyncio

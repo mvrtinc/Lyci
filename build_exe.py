@@ -132,9 +132,10 @@ def prepare() -> None:
     settings_data = yaml.safe_load((ROOT / "proactive_assistant/config/settings.yaml").read_text(encoding="utf-8"))
     settings_data["database"] = {"dsn": ""}
     settings.write_text(yaml.safe_dump(settings_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    if (ROOT / "voices").is_dir():
-        remove_generated(VOICES_RES)
-        sync_dir(ROOT / "voices", VOICES_RES)
+    # Voice references are personal inputs, not redistributable app resources.
+    # Clear leftovers from older builders without changing ROOT/voices.
+    remove_generated(VOICES_RES)
+    VOICES_RES.mkdir(parents=True, exist_ok=True)
     log("Подготовлены ресурсы без пользовательских данных и ключей")
 
 
@@ -174,6 +175,7 @@ def msvc_environment() -> dict[str, str]:
 
 
 def tauri() -> None:
+    verify_public_voices()
     npm = shutil.which("npm")
     if not npm:
         raise FileNotFoundError("Не найден Node.js/npm")
@@ -184,7 +186,14 @@ def tauri() -> None:
     log("Собраны Tauri и установщик NSIS")
 
 
+def verify_public_voices() -> None:
+    audio = {".wav", ".mp3", ".flac", ".ogg", ".m4a"}
+    if any(path.is_file() and path.suffix.lower() in audio for path in VOICES_RES.rglob("*")):
+        raise RuntimeError("В ресурсах остались личные образцы голоса. Выполните --prepare перед сборкой.")
+
+
 def portable() -> None:
+    verify_public_voices()
     destination = ROOT / "dist/Lyci"
     executable = RELEASE / "lyci-desktop.exe"
     if not executable.is_file():
@@ -197,7 +206,8 @@ def portable() -> None:
         sync_dir(VOICES_RES, destination / "voices")
     if (ROOT / "models").is_dir():
         sync_dir(ROOT / "models", destination / "backend/models")
-        (destination / "backend/config.json").write_text('{"tts_engine": "xtts"}\n', encoding="utf-8")
+        # XTTS needs the user's own reference recording; keep the safe default
+        # until they configure that voice in their private profile.
     log(f"Portable готов: {destination / 'Lyci.exe'}")
 
 

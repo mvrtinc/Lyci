@@ -19,7 +19,7 @@ import concurrent.futures
 import logging
 import sys
 import threading
-from core.requests import RequestCancelled, check_cancelled, current_request
+from core.requests import RequestCancelled, action_context, check_cancelled, current_request
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
@@ -404,6 +404,7 @@ class ProactiveBridge:
         web = self.web
         if self._assistant is not None:
             self._assistant.orchestrator.tools.before_execute = check_cancelled
+            self._assistant.orchestrator.tools.execution_context = action_context
             self._assistant.orchestrator.memory_should_continue = lambda: (
                 current_request() is None or not current_request().cancelled.is_set())
 

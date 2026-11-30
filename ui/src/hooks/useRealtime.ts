@@ -260,12 +260,27 @@ export function useRealtime() {
     };
 
     const stream = startEventStream({
-      snapshot: api.state,
+      snapshot: async (signal) => {
+        let recoveredRequest: RequestState | null = null;
+        const previous = useChatStore.getState().activeRequest;
+        const snapshot = await api.state(signal);
+        if (previous && previous.request_id !== snapshot.active_request?.request_id) {
+          try {
+            recoveredRequest = await api.requestState(previous.request_id, signal);
+          } catch {
+            // An unavailable state is uncertainty, never a reason to resend.
+          }
+        }
+        return { ...snapshot, recovered_request: recoveredRequest };
+      },
       open: (session, after) => new WebSocket(wsUrl(session, after)),
       connection: (status) => useChatStore.getState().setConnection(status),
       event: handle,
       restore: (snapshot) => {
         useChatStore.getState().restore(snapshot);
+        if (snapshot.recovered_request && !snapshot.active_request) {
+          useChatStore.getState().applyRequest(snapshot.recovered_request);
+        }
         useUiStore.getState().replaceConfirms(snapshot.confirms);
         handle({ type: "avatar.emotion", data: { emotion: snapshot.emotion } });
         useAvatarStore.getState().clearSubtitle();

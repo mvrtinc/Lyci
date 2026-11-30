@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
-from core.requests import RequestCancelled, check_cancelled
+from core.requests import RequestCancelled, check_cancelled, recorded_action
 import os
 import shutil
 import subprocess
@@ -262,6 +262,7 @@ class SystemController:
         logger.warning("Действие отклонено (нет GUI-подтверждения): %s %s", action, target)
         return False
 
+    @recorded_action("system.open_url")
     def open_url(self, url: str) -> dict:
         check_cancelled()
         raw = (url or "").strip()
@@ -282,6 +283,7 @@ class SystemController:
         except Exception as error:
             return {"ok": False, "message": f"Не удалось открыть URL: {error}"}
 
+    @recorded_action("system.launch_app")
     def launch_app(self, target: str) -> dict:
         check_cancelled()
         raw = (target or "").strip()
@@ -330,6 +332,7 @@ class SystemController:
         except Exception as error:
             return {"ok": False, "message": f"Не удалось запустить «{resolved}»: {error}"}
 
+    @recorded_action("system.open_path")
     def open_path(self, path: str) -> dict:
         check_cancelled()
         raw = (path or "").strip()
@@ -383,6 +386,7 @@ class SystemController:
             target = Path.home() / target
         return target
 
+    @recorded_action("system.create_dir")
     def create_dir(self, path: str) -> dict:
         """Создать папку. Неразрушающее действие: существующая — не ошибка."""
         raw = (path or "").strip()
@@ -402,6 +406,7 @@ class SystemController:
         except Exception as error:
             return {"ok": False, "message": f"Не удалось создать папку: {error}"}
 
+    @recorded_action("system.create_file")
     def create_file(self, path: str, content: str = "") -> dict:
         """Создать текстовый файл. Существующий файл НЕ перезаписываем:
         без этого «создай файл с сайтом» мог затереть чужие данные."""
@@ -424,6 +429,7 @@ class SystemController:
     def _expand(self, path: str) -> Path:
         return Path(os.path.expandvars(os.path.expanduser(path.strip())))
 
+    @recorded_action("system.move_path")
     def move_path(self, source: str, destination: str) -> dict:
         check_cancelled()
         src = self._expand(source)
@@ -445,6 +451,7 @@ class SystemController:
         except Exception as error:
             return {"ok": False, "message": f"Не удалось перенести: {error}"}
 
+    @recorded_action("system.copy_path")
     def copy_path(self, source: str, destination: str) -> dict:
         check_cancelled()
         src = self._expand(source)
@@ -469,6 +476,7 @@ class SystemController:
         except Exception as error:
             return {"ok": False, "message": f"Не удалось скопировать: {error}"}
 
+    @recorded_action("system.delete_path")
     def delete_path(self, path: str) -> dict:
         check_cancelled()
         target = self._expand(path)

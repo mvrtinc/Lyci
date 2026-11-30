@@ -18,11 +18,13 @@ export interface ChatMessage {
 
 export interface RequestState {
   request_id: string;
-  state: "submitting" | "running" | "cancelling" | "completed" | "cancelled" | "failed";
+  state: "submitting" | "running" | "cancelling" | "completed" | "cancelled" | "failed" | "interrupted";
   source?: string;
   turn_id?: number;
   duration_ms?: number | null;
   cancel_reason?: string | null;
+  recovery_reason?: string | null;
+  actions?: { action_id: string; action: string; state: "running" | "completed" | "failed" | "unknown" }[];
   reply?: string;
 }
 

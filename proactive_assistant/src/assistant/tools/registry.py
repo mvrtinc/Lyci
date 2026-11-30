@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -52,6 +53,9 @@ class ToolRegistry:
         self.observer: Callable[[dict[str, Any]], None] | None = None
         # Host lifecycle guard. Unlike observers, it may abort execution.
         self.before_execute: Callable[[], None] | None = None
+        # Host supplies a durable action scope. Failure to record intent must
+        # propagate before invoking a tool, unlike best-effort UI observers.
+        self.execution_context: Callable | None = None
 
     def _emit(self, **payload: Any) -> None:
         observer = self.observer
@@ -133,7 +137,10 @@ class ToolRegistry:
             self.before_execute()
         try:
             assert spec.fn is not None
-            result = await spec.fn(safe_params)
+            with self.execution_context(action_type) if self.execution_context else nullcontext() as outcome:
+                result = await spec.fn(safe_params)
+                if outcome is not None and isinstance(result, dict) and result.get('ok') is False:
+                    outcome['state'] = 'failed'
         except Exception as exc:  # noqa: BLE001 — tool-ошибка не должна ронять цикл
             if self.before_execute is not None:
                 self.before_execute()

@@ -532,13 +532,15 @@ class ApiService:
     def request_state(self, request_id: str) -> dict:
         state = self.requests.snapshot(request_id)
         if state is None:
-            raise HTTPException(404, "Запрос не найден в текущем процессе.")
+            raise HTTPException(404, "Запрос не найден.")
+        if self.requests.journal is not None:
+            state = {**state, 'actions': self.requests.journal.actions(request_id)}
         return state
 
     def cancel_turn(self, request_id: str) -> dict:
         state = self.requests.cancel(request_id, remember_unknown=True)
         if state is None:
-            raise HTTPException(404, "Запрос не найден в текущем процессе.")
+            raise HTTPException(404, "Запрос не найден.")
         return state
 
     def stop_speech(self) -> None:

@@ -99,7 +99,11 @@ export const api = {
   turn: (text: string, request_id: string) =>
     post<RequestState & { reply: string }>("/api/chat/turn", { text, request_id }),
   cancelTurn: (id: string) => post<RequestState>(`/api/chat/requests/${encodeURIComponent(id)}/cancel`),
-  requestState: (id: string) => get<RequestState>(`/api/chat/requests/${encodeURIComponent(id)}`),
+  requestState: (id: string, signal?: AbortSignal) => request<RequestState>(
+    `/api/chat/requests/${encodeURIComponent(id)}`, {
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+      cache: "no-store",
+    }),
   newDialogue: () => post<{ ok: boolean }>("/api/chat/new"),
   rate: (rating: number) => post<{ ok: boolean }>("/api/chat/rate", { rating }),
   listen: (request_id = crypto.randomUUID()) => post<RequestState & { ok: boolean }>("/api/mic/listen", { request_id }),

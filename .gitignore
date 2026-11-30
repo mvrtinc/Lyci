@@ -8,6 +8,8 @@ runtime.json
 *.dump
 *.sqlite
 *.sqlite3
+*.sqlite3-*
+*.sqlite3.lock
 lyci_assistant/config.json
 lyci_assistant/secrets/
 lyci_assistant/dialogues/

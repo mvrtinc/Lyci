@@ -198,7 +198,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     set({ activeRequest: null, busy: false, pendingUserText: null, voiceState: "idle",
       statusText: request.state === "cancelled"
-        ? request.cancel_reason === "timeout" ? "Превышено время ожидания" : "Отменено"
+        ? request.cancel_reason === "timeout" ? "Превышено время ожидания"
+          : request.cancel_reason === "action_unknown" ? "Результат действия неизвестен. Проверьте его перед повтором."
+          : request.cancel_reason === "journal_error" ? "Не удалось сохранить состояние. Проверьте результат действия."
+          : "Отменено"
+        : request.state === "interrupted" ? "Запрос прерван перезапуском. Результат действий нужно проверить."
         : request.state === "failed" ? "Ошибка" : "Готова" });
   },
 

@@ -18,6 +18,8 @@ export interface StateSnapshot {
   emotion: string;
   confirms: ConfirmRequest[];
   active_request?: RequestState | null;
+  // Client enrichment from a read-only lookup while reconciling a restart.
+  recovered_request?: RequestState | null;
 }
 
 interface Options {

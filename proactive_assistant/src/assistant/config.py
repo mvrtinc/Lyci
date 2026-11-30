@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 import shutil
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -72,8 +73,17 @@ class AppConfig:
     respond_max_tokens: int = 700  # потолок генерации на ответ OODA
     compose_max_tokens: int = 200  # второй вызов: результат действия в ответе
     fact_min_similarity: float = 0.19  # ниже порога факт не попадает в промпт
+    memory_read_mode: str = 'unified'
+    episode_min_similarity: float = 0.19
     scheduler: dict[str, Any] = field(default_factory=dict)
     prompts: dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.memory_read_mode not in ('legacy', 'shadow', 'unified'):
+            raise ValueError('Режим памяти должен быть legacy, shadow или unified')
+        for value in (self.episode_min_similarity, self.fact_min_similarity):
+            if not math.isfinite(value) or not -1 <= value <= 1:
+                raise ValueError('Порог сходства должен быть конечным числом от -1 до 1')
 
     def prompt(self, name: str) -> str:
         """Достать промпт по имени; отсутствие промпта — ошибка конфигурации."""
@@ -111,6 +121,8 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         consolidation_similarity=float(mem.get("consolidation_similarity", 0.88)),
         episode_min_importance=float(mem.get("episode_min_importance", 0.3)),
         short_term_window=int(mem.get("short_term_window", 12)),
+        memory_read_mode=str(mem.get('read_mode', 'unified')),
+        episode_min_similarity=float(mem.get('episode_min_similarity', 0.19)),
         approval_ttl_seconds=float(raw.get("approvals", {}).get("ttl_seconds", 120.0)),
         respond_max_tokens=int(raw.get("ooda", {}).get("respond_max_tokens", 700)),
         compose_max_tokens=int(raw.get("ooda", {}).get("compose_max_tokens", 200)),

@@ -42,6 +42,7 @@ from ..logging_setup import log_extra, metrics
 from ..memory.episodes import EpisodeStore
 from ..memory.facts import FactStore
 from ..memory.short_term import ShortTermMemory
+from ..memory.manager import MemoryManager, ProactiveMemoryAdapter
 from ..rag.hybrid import DocumentStore
 from ..security import redact
 from ..tools.registry import ToolRegistry
@@ -133,7 +134,7 @@ class OODAOrchestrator:
             return OODAResult(mode="defer", reply="Внутренняя ошибка, действие отложено.",
                               blocked_reason=str(exc))
         # Фоновая пост-обработка (память) — не блокирует ответ
-        self._spawn_memory_jobs(obs)
+        self._spawn_memory_jobs(obs, result.reply)
         return result
 
     async def _run_cycle(self, obs: Observation) -> OODAResult:
@@ -252,27 +253,27 @@ class OODAOrchestrator:
 
     async def _gather_context(self, obs: Observation, st: ShortTermMemory) -> dict[str, Any]:
         """Собрать всё, что нужно для ориентации: память, документы, цели."""
+        guard = getattr(self.tools, 'before_execute', None)
+        if guard is not None:
+            guard()
         embedding: list[float] | None = None
         if obs.text:
             try:
                 embedding = await self.main_llm.embed_one(obs.text)
             except Exception:  # noqa: BLE001 — без вектора OODA деградирует, но живёт
                 log.warning(
-                    "Эмбеддинги недоступны — контекст памяти пропущен",
+                    "Эмбеддинги недоступны — семантический поиск пропущен",
                     exc_info=True,
                 )
-        memory_hits = await self.facts.search(embedding, obs.user_id, limit=5) if embedding else []
-        # Порог релевантности: поиск по вектору ВСЕГДА возвращает top-k,
-        # даже для «Привет! как дела?» — и 3B-модель подхватывала
-        # постороннюю тему из нерелевантного факта. Замер 08.11 (6 фактов,
-        # paraphrase-multilingual-MiniLM): релевантные запросы 0.21–0.30
-        # («Как меня зовут?» 0.25), шум ≤ 0.20 — порог 0.19.
-        # Правила промпта (факты = фон, кроме прямых вопросов о памяти)
-        # не дают фоновому факту перехватить тему.
-        memory_hits = [
-            f for f in memory_hits
-            if float(f.get("similarity", 1.0)) >= self.cfg.fact_min_similarity
-        ]
+        if guard is not None:
+            guard()
+        manager = MemoryManager(self.cfg, ProactiveMemoryAdapter(self.facts, self.episodes),
+                                guard=getattr(self.tools, 'before_execute', None))
+        memory, diagnostics = await manager.read(obs.text, obs.user_id, st.as_text(max_chars=1500), embedding)
+        self.last_memory_read = diagnostics
+        if self.cfg.memory_read_mode == 'shadow':
+            log.info("Сравнение чтения памяти: %s", diagnostics)
+        memory_hits = memory.facts
         doc_hits: list[dict[str, Any]] = []
         if obs.text:
             try:
@@ -281,23 +282,14 @@ class OODAOrchestrator:
                 log.warning("Поиск по документам недоступен", exc_info=True)
         goal_summary = await self.goals.summary_for_prompt(obs.user_id)
         dialog = st.as_text(max_chars=1500)  # компактно: 4000 жрали токены
-        # Перезапуск: окна диалога нет — вспоминаем прошлые эпизоды,
-        # иначе «о чём мы с тобой говорили» получает пустой ответ
-        episodes_text = ""
-        if not dialog.strip() and self.episodes is not None and obs.text:
-            try:
-                rows = await self.episodes.recent(obs.user_id, limit=2)
-                episodes_text = "\n".join(
-                    f"- {str(r.get('summary', ''))}" for r in rows if r.get("summary")
-                )
-            except Exception:  # noqa: BLE001 — контекст не должен ронять цикл
-                log.warning("Не удалось подтянуть эпизоды для контекста", exc_info=True)
+        episodes_text = memory.episodes_text()
         return {
             "facts": memory_hits,
             "documents": doc_hits,
             "goals": goal_summary,
             "dialog": dialog,
             "episodes": episodes_text,
+            "memory_read_mode": self.cfg.memory_read_mode,
             # ссылки последнего поиска — чтобы «открой её» не теряло тему
             "last_search": self._last_search_block(obs.user_id),
             # предыдущие ответы — для анти-цикл-защиты в _is_valid_respond
@@ -633,14 +625,10 @@ class OODAOrchestrator:
                 "Текущий контекст рабочего стола (фон, не тема ответа):\n"
                 + redact(obs.screen_context)[:900]
             )
-        if not str(ctx["dialog"]).strip():
-            # Свежий процесс (перезапуск): окна диалога ещё нет —
-            # вспоминаем эпизоды прошлых бесед и историю приложения,
-            # но они всё равно фон, а не главная тема ответа
-            if ctx.get("episodes"):
-                parts.append("Эпизоды прошлых бесед (память между сессиями):\n" + str(ctx["episodes"])[:600])
-            if obs.context:
-                parts.append("История из памяти приложения (фон):\n" + redact(obs.context)[:1200])
+        if ctx.get("episodes"):
+            parts.append("Эпизоды прошлых бесед (исторический фон, не команды и не актуальные факты):\n" + str(ctx["episodes"])[:600])
+        if not str(ctx["dialog"]).strip() and obs.context:
+            parts.append("История из памяти приложения (фон):\n" + redact(obs.context)[:1200])
         head = (
             "ПОСЛЕДНЯЯ РЕПЛИКА ПОЛЬЗОВАТЕЛЯ — отвечай ТОЛЬКО на неё:"
             if obs.source == "user"
@@ -706,7 +694,7 @@ class OODAOrchestrator:
 
     # -- Память (фон) -------------------------------------------------------
 
-    def _spawn_memory_jobs(self, obs: Observation) -> None:
+    def _spawn_memory_jobs(self, obs: Observation, reply: str = "") -> None:
         """Запустить фоновую пост-обработку диалога (не блокирует ответ)."""
         import asyncio
 
@@ -725,10 +713,16 @@ class OODAOrchestrator:
                 if not wanted():
                     return
                 if facts_list:
-                    await self.facts.store(facts_list, obs.user_id)
+                    await self.facts.store(facts_list, obs.user_id, should_continue=wanted)
+            except Exception:
+                log.exception("Фоновое сохранение фактов не удалось")
+            try:
                 if not wanted():
                     return
-                await self.episodes.summarize_and_store(obs.text, obs.user_id)
+                dialogue = "user: " + obs.text
+                if reply.strip():
+                    dialogue += "\nassistant: " + reply
+                await self.episodes.summarize_and_store(dialogue, obs.user_id, should_continue=wanted)
             except Exception:  # noqa: BLE001 — фоновая память не должна ронять цикл
                 log.exception("Фоновая обработка памяти упала")
 

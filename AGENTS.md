@@ -38,6 +38,7 @@
 - Backend: `dist/lyci-server`; ресурсы установщика: `ui/src-tauri/resources/runtime`; portable: `dist/Lyci`; NSIS: `ui/src-tauri/target/release/bundle/nsis`.
 - Сохранять упаковку `silero_vad.data`, моделей ONNX, OmegaConf/ANTLR, TorchCodec/FFmpeg и исходников TTS/inflect. Оконный EXE должен иметь пригодные stdout/stderr; иначе Transformers может падать на isatty().
 - Smoke-тесты: `scripts/verify_request_cancellation.py`, `scripts/verify_event_recovery.py`, `scripts/verify_frozen_voice.py` (SDL dummy, также `--cancel`). EXE поддерживает `--check-vad RESULT_JSON` и `--check-embedding RESULT_JSON`.
+- XTTS проверять на установленной/portable копии с её models/xtts_v2 и образцом голоса. В bare dist/lyci-server приватных весов и записи нет; ошибка «Модель не найдена» в таком стенде не проверяет работоспособность установленной озвучки.
 - `scripts/verify_three_layer_memory.py PATH_TO_BACKEND`: три слоя через HTTP и PostgreSQL, сохранение полного обмена и recall после перезапуска. Задать LYCI_TEST_DATABASE_URL; создаёт только собственную временную схему и профиль, модели заменены localhost-заглушкой.
 - В проверочном локальном HTTP-сервере модели использовать провайдер qwen с заданным base URL: openai_compat на localhost запускает bootstrap llama.cpp.
 
@@ -45,6 +46,7 @@
 
 - Публичный репозиторий: https://github.com/mvrtinc/Lyci ; релиз v2.0.0.
 - Долговечный журнал развивается в ветке `codex/durable-request-journal`, черновик PR: https://github.com/mvrtinc/Lyci/pull/1 . Эти изменения ещё не включены в main и публичный установщик v2.0.0. Для продолжения этой работы брать указанную ветку, а не начинать заново от main.
+- Первый этап чтения трёх слоёв памяти находится поверх неё в `codex/three-layer-memory`, черновик PR: https://github.com/mvrtinc/Lyci/pull/2 (base — ветка PR #1). Для продолжения памяти брать ветку #2. Не менять base на main до включения зависимого аудита.
 - Публичная история создана чистым снимком текущего кода. Старая локальная история исходной рабочей папки с ней не связана. Не отправлять старую историю и не делать force push. Для дальнейшей публикации брать свежий клон публичного репозитория и переносить проверенные изменения.
 - При первой публикации отдельный клон для отправки находился в `build/github-source-20261130`; это временная локальная папка, не часть исходников.
 

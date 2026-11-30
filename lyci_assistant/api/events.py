@@ -15,6 +15,7 @@ import time
 from typing import Any, AsyncIterator
 from uuid import uuid4
 from core.requests import current_request
+from assistant.action_trace import current_trace
 
 
 class EventHub:
@@ -46,6 +47,11 @@ class EventHub:
             payload.setdefault("request_id", request.request_id)
         if payload.get("request_id"):
             payload.setdefault("correlation_id", payload["request_id"])
+        trace = current_trace()
+        if trace is not None:
+            # An approved continuation keeps its original correlation even when
+            # the user's 'yes' belongs to a later chat request.
+            payload.update({key: value for key, value in trace.payload().items() if key in ('correlation_id','action_id')})
         event = {
             "type": kind,
             "ts": datetime.now().isoformat(timespec="milliseconds"),

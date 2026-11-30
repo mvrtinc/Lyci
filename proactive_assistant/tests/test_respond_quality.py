@@ -347,6 +347,7 @@ class TestHitlHonesty:
         """Черновик «Удаляю!» не должен обещать действие под HITL."""
         pool = FakePool()
         pool.rows["INSERT INTO hitl_requests"] = {"id": 7}
+        pool.rows['INSERT INTO action_runs'] = {'action_id': 'test'}
         orch = _make_orchestrator(llm_json=_decision(
             mode="do_and_notify", action_type="delete_document",
             params={"document_id": 5}, user_message="Удаляю документ!",

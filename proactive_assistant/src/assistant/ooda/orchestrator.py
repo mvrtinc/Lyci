@@ -45,6 +45,9 @@ from ..memory.short_term import ShortTermMemory
 from ..rag.hybrid import DocumentStore
 from ..security import redact
 from ..tools.registry import ToolRegistry
+from ..action_trace import ActionTrace, ActionUncertain, current_trace, trace_scope
+from uuid import uuid4
+from dataclasses import replace
 
 log = logging.getLogger(__name__)
 
@@ -113,10 +116,17 @@ class OODAOrchestrator:
     # -- публичный вход ----------------------------------------------------
 
     async def handle(self, obs: Observation) -> OODAResult:
+        trace = replace(current_trace(), is_proactive=obs.is_proactive) if current_trace() else ActionTrace(str(uuid4()), is_proactive=obs.is_proactive)
+        with trace_scope(trace):
+            return await self._handle(obs)
+
+    async def _handle(self, obs: Observation) -> OODAResult:
         """Полный проход OODA. Исключений не бросает: любая ошибка
         превращается в результат с ошибкой (агент не падает в фоне)."""
         try:
             result = await self._run_cycle(obs)
+        except ActionUncertain:
+            raise
         except Exception as exc:  # noqa: BLE001
             log.exception(log_extra("ooda_error", user=obs.user_id))
             metrics.incr("ooda.errors")
@@ -178,6 +188,7 @@ class OODAOrchestrator:
                     obs, st, action_type, params,
                     understanding=understanding, rationale=rationale,
                     reason=str(action_result.get("reason", "")),
+                    trace=ActionTrace(**action_result['trace']) if action_result.get('trace') else None,
                 )
             if action_type == "web_search":
                 # Ссылки нужны и в этом ответе, и на следующем ходу («открой её»)
@@ -224,7 +235,18 @@ class OODAOrchestrator:
         if not (obs.is_proactive and reply and obs.source != "user"):
             return
         try:
-            await self.notify(str(obs.user_id), reply)
+            audit = getattr(self.tools, 'audit', None)
+            if audit is None:
+                await self.notify(str(obs.user_id), reply)
+            else:
+                with trace_scope(action=True) as trace:
+                    snapshot = ActionSnapshot.capture('proactive_notify', {'text': reply})
+                    async with audit.operation(trace, obs.user_id, snapshot.action_type, snapshot.action_hash):
+                        await self.tools._audit(obs.user_id, snapshot.action_type, {}, {}, 'started', None, 'do_and_notify', True)
+                        await self.notify(str(obs.user_id), reply)
+                    await self.tools._audit(obs.user_id, snapshot.action_type, {}, {}, 'succeeded', None, 'do_and_notify', True)
+        except ActionUncertain:
+            raise
         except Exception:  # noqa: BLE001 — уведомление не должно ронять цикл
             log.exception(log_extra("notify_error", user=obs.user_id))
 
@@ -635,7 +657,7 @@ class OODAOrchestrator:
         if obs.is_proactive:
             used = await self.pool.fetchval(
                 """
-                SELECT count(*) FROM actions_log
+                SELECT count(DISTINCT COALESCE(correlation_id, 'legacy:' || id::text)) FROM actions_log
                 WHERE user_id = $1 AND is_proactive
                   AND created_at >= date_trunc('day', now())
                 """,
@@ -652,9 +674,10 @@ class OODAOrchestrator:
 
     # -- HITL ---------------------------------------------------------------
 
-    async def _enqueue_hitl(self, obs: Observation, action_type: str, params: dict, reason: str) -> int:
+    async def _enqueue_hitl(self, obs: Observation, action_type: str, params: dict, reason: str, *, trace=None) -> int:
         request_id = await self.approvals.create(
             obs.user_id, ActionSnapshot.capture(action_type, params), reason,
+            trace=trace or current_trace() or ActionTrace(str(uuid4()), is_proactive=obs.is_proactive),
         )
         metrics.incr("ooda.hitl_enqueued")
         return request_id
@@ -662,22 +685,24 @@ class OODAOrchestrator:
     async def resolve_hitl(self, request_id: int, user_id: int, approved: bool) -> dict[str, Any]:
         """Принять решение по HITL-заявке (вызывается слоем I/O)."""
         status, snapshot = await self.approvals.resolve(request_id, user_id, approved)
+        identity = await self.approvals.identity(request_id, user_id)
         if status == "unavailable":
             return {"ok": False, "error": "Заявка не найдена или уже обработана"}
         if status == "expired":
-            return {"ok": False, "status": status, "error": "Подтверждение истекло или действие изменилось"}
+            return {"ok": False, "status": status, "error": "Подтверждение истекло или действие изменилось", **identity}
         if status == "rejected":
             metrics.incr("ooda.hitl_rejected")
-            return {"ok": True, "status": status}
+            return {"ok": True, "status": status, **identity}
         # Одобрено: исполняем (с риск-проверкой tool'а, но автономия уже подтверждена)
         result = await self.tools.run(
             user_id=user_id, action_type=snapshot.action_type, params=snapshot.params,
             autonomy_level=4,  # пользователь явно подтвердил
             risk_action_types=(),
             is_proactive=False, mode="do_and_notify",
+            trace=snapshot.trace, approved_action=True,
         )
         metrics.incr("ooda.hitl_approved")
-        return {"ok": True, "status": status, "result": result}
+        return {"ok": True, "status": status, "result": result, **(snapshot.trace.payload() if snapshot.trace else {})}
 
     # -- Память (фон) -------------------------------------------------------
 
@@ -717,6 +742,7 @@ class OODAOrchestrator:
         self, obs: Observation, st: ShortTermMemory, action_type: str,
         params: dict[str, Any], *, understanding: str, rationale: str,
         reason: str,
+        trace=None,
     ) -> OODAResult:
         """Честный ответ «нужно разрешение» + заявка в очередь HITL.
 
@@ -724,7 +750,7 @@ class OODAOrchestrator:
         отдаём детерминированный вопрос, а не обещание (жалоба 06.11:
         «создам папку» при отклонённом действии).
         """
-        hitl_id = await self._enqueue_hitl(obs, action_type, params, reason)
+        hitl_id = await self._enqueue_hitl(obs, action_type, params, reason, trace=trace)
         reply = _hitl_prompt(action_type)
         if obs.source == "user":
             st.add("assistant", reply)

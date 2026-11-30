@@ -328,6 +328,10 @@ def create_app(
     ) -> dict:
         return {"items": await service.actions(limit, offset)}
 
+    @app.get("/api/automation/actions/{action_id}/trace", dependencies=[Depends(require_token)])
+    async def action_trace(action_id: UUID) -> dict:
+        return await service.action_trace(str(action_id))
+
     @app.get("/api/automation/hitl", dependencies=[Depends(require_token)])
     async def automation_hitl(status: str = "") -> dict:
         return {"items": await service.hitl(status)}

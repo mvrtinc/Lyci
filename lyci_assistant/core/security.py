@@ -10,3 +10,4 @@ if str(_PA_SRC) not in sys.path:
 from assistant.security import redact, register_secret  # noqa: E402, F401
 from assistant.logging_setup import RedactingFormatter  # noqa: E402, F401
 from assistant.approvals import ActionSnapshot, ApprovalManager  # noqa: E402, F401
+from assistant.action_trace import ActionTrace, ActionUncertain, trace_scope  # noqa: E402, F401

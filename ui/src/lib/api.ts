@@ -99,7 +99,11 @@ export const api = {
   turn: (text: string, request_id: string) =>
     post<RequestState & { reply: string }>("/api/chat/turn", { text, request_id }),
   cancelTurn: (id: string) => post<RequestState>(`/api/chat/requests/${encodeURIComponent(id)}/cancel`),
-  requestState: (id: string) => get<RequestState>(`/api/chat/requests/${encodeURIComponent(id)}`),
+  requestState: (id: string, signal?: AbortSignal) => request<RequestState>(
+    `/api/chat/requests/${encodeURIComponent(id)}`, {
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+      cache: "no-store",
+    }),
   newDialogue: () => post<{ ok: boolean }>("/api/chat/new"),
   rate: (rating: number) => post<{ ok: boolean }>("/api/chat/rate", { rating }),
   listen: (request_id = crypto.randomUUID()) => post<RequestState & { ok: boolean }>("/api/mic/listen", { request_id }),
@@ -172,6 +176,7 @@ export const api = {
   actions: (limit = 50, offset = 0) =>
     get<{ items: ActionLogItem[] }>(`/api/automation/actions?limit=${limit}&offset=${offset}`),
   hitl: (status = "") => get<{ items: HitlItem[] }>(`/api/automation/hitl?status=${encodeURIComponent(status)}`),
+  actionTrace: (id: string) => get<import("./types").ActionTracePayload>(`/api/automation/actions/${encodeURIComponent(id)}/trace`),
   resolveHitl: (id: number, approved: boolean) =>
     post<Record<string, unknown>>(`/api/automation/hitl/${id}`, { approved }),
 

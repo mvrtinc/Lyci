@@ -3,7 +3,7 @@
 # ============================================================
 
 import logging
-from core.requests import RequestCancelled, check_cancelled
+from core.requests import RequestCancelled, check_cancelled, recorded_action
 import shutil
 import sys
 from collections.abc import Callable
@@ -163,6 +163,7 @@ class FileManager:
         except OSError as error:
             return {"ok": False, "message": f"Ошибка чтения: {error}"}
 
+    @recorded_action("file.create_file")
     def create_file(
         self,
         filepath: str,
@@ -197,6 +198,7 @@ class FileManager:
         except OSError as error:
             return {"ok": False, "message": f"Ошибка записи: {error}"}
 
+    @recorded_action("file.write_file")
     def write_file(
         self,
         filepath: str,
@@ -237,6 +239,7 @@ class FileManager:
         except OSError as error:
             return {"ok": False, "message": f"Ошибка записи: {error}"}
 
+    @recorded_action("file.append_to_file")
     def append_to_file(
         self,
         filepath: str,

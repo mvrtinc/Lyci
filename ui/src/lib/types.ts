@@ -18,11 +18,13 @@ export interface ChatMessage {
 
 export interface RequestState {
   request_id: string;
-  state: "submitting" | "running" | "cancelling" | "completed" | "cancelled" | "failed";
+  state: "submitting" | "running" | "cancelling" | "completed" | "cancelled" | "failed" | "interrupted";
   source?: string;
   turn_id?: number;
   duration_ms?: number | null;
   cancel_reason?: string | null;
+  recovery_reason?: string | null;
+  actions?: { action_id: string; action: string; state: "running" | "completed" | "failed" | "unknown" }[];
   reply?: string;
 }
 
@@ -227,6 +229,9 @@ export interface AutomationJob {
 }
 
 export interface ActionLogItem {
+  action_id?: string | null;
+  correlation_id?: string | null;
+  execution_state?: string | null;
   id: number;
   goal_id: number | null;
   mode: string;
@@ -240,6 +245,8 @@ export interface ActionLogItem {
 }
 
 export interface HitlItem {
+  action_id?: string | null;
+  correlation_id?: string | null;
   id: number;
   action_type: string;
   params: Record<string, unknown>;
@@ -247,6 +254,13 @@ export interface HitlItem {
   status: string;
   created_at: string;
   resolved_at: string | null;
+}
+
+export interface ActionTracePayload {
+  action: { action_type: string; state: string; correlation_id: string;
+    events: { kind: string; created_at: string; approval_id?: number | null }[] } | null;
+  local: { actions: { state: string }[]; approvals: { approval_id: string; state: string }[];
+    events: { kind: string; created_at: string }[] };
 }
 
 export interface AutonomyPayload {

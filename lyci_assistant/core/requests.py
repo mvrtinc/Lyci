@@ -10,11 +10,16 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import wraps
 import logging
+import sqlite3
 import threading
 import time
 from typing import Callable, Iterator
 from uuid import uuid4
+
+from core.request_journal import RequestJournal
+from core.security import ActionTrace, ActionUncertain, trace_scope
 
 logger = logging.getLogger("lucy.requests")
 
@@ -45,6 +50,7 @@ class Request:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _futures: list = field(default_factory=list, repr=False)
     _cancel: Callable | None = field(default=None, repr=False)
+    journal: RequestJournal | None = field(default=None, repr=False)
 
     def check(self) -> None:
         if self.cancelled.is_set():
@@ -103,22 +109,82 @@ def check_cancelled() -> None:
         request.check()
 
 
+_action_scope: ContextVar[dict | None] = ContextVar('local_action_scope', default=None)
+
+
+@contextmanager
+def action_context(action: str, *, journal=None):
+    """One durable action scope, including nested desktop tool wrappers."""
+    request = current_request()
+    check_cancelled()
+    nested = _action_scope.get()
+    if nested is not None:
+        yield nested
+        return
+    journal = request.journal if request is not None else journal
+
+    def persist(function, *args):
+        try:
+            return function(*args)
+        except Exception:
+            if request is not None:
+                request.cancelled.set()
+                request.cancel_reason = 'journal_error'
+                raise RequestCancelled() from None
+            raise ActionUncertain('Не удалось сохранить состояние действия') from None
+
+    with trace_scope(action=True) as trace:
+        identifier = persist(journal.start_action, trace.correlation_id, action, trace.action_id) if journal is not None else None
+        outcome = {'state': 'completed'}
+        token = _action_scope.set(outcome)
+        try:
+            yield outcome
+        except BaseException:
+            if journal is not None:
+                persist(journal.finish_action, trace.correlation_id, identifier, 'unknown')
+                if request is not None:
+                    request.cancelled.set()
+                    request.cancel_reason = request.cancel_reason or 'action_unknown'
+            raise
+        else:
+            if journal is not None:
+                persist(journal.finish_action, trace.correlation_id, identifier, outcome['state'])
+        finally:
+            _action_scope.reset(token)
+
+
+def recorded_action(action: str):
+    """Wrap synchronous desktop/file operations without persisting arguments."""
+    def decorate(function):
+        @wraps(function)
+        def wrapped(*args, **kwargs):
+            with action_context(action) as outcome:
+                result = function(*args, **kwargs)
+                if isinstance(result, dict) and result.get('ok') is False:
+                    outcome['state'] = 'failed'
+                return result
+        return wrapped
+    return decorate
+
+
 @contextmanager
 def request_context(request: Request) -> Iterator[None]:
     token = _current.set(request)
     try:
-        yield
+        with trace_scope(ActionTrace(request.request_id, request_id=request.request_id)):
+            yield
     finally:
         _current.reset(token)
 
 
 class RequestRuntime:
-    def __init__(self, gate: threading.Lock | None = None) -> None:
+    def __init__(self, gate: threading.Lock | None = None, *, journal: RequestJournal | None = None) -> None:
         self._gate = gate if gate is not None else threading.Lock()
         self._lock = threading.Lock()
         self._active: Request | None = None
         self._history: OrderedDict[str, Request] = OrderedDict()
-        self._counter = 0
+        self.journal = journal
+        self._counter = journal.counter() if journal is not None else 0
         self.observer: Callable[[str, dict], None] | None = None
 
     def _emit(self, kind: str, request: Request, **extra) -> None:
@@ -134,11 +200,17 @@ class RequestRuntime:
         try:
             with self._lock:
                 identifier = request_id or str(uuid4())
-                if identifier in self._history:
+                if identifier in self._history or (self.journal is not None and self.journal.snapshot(identifier) is not None):
                     raise RequestAlreadySeen()
                 self._counter += 1
                 request = Request(identifier, self._counter, source)
+                request.journal = self.journal
                 request._cancel = lambda reason="user": self.cancel(identifier, reason=reason)
+                if self.journal is not None:
+                    try:
+                        self.journal.record('turn.started', request.payload(), insert=True)
+                    except sqlite3.IntegrityError:
+                        raise RequestAlreadySeen() from None
                 self._active = request
                 self._history[identifier] = request
                 while len(self._history) > 100:
@@ -152,7 +224,11 @@ class RequestRuntime:
     def snapshot(self, request_id: str | None = None) -> dict | None:
         with self._lock:
             request = self._history.get(request_id) if request_id else self._active
-            return request.payload() if request is not None else None
+            if request is not None:
+                return request.payload()
+            if request_id and self.journal is not None:
+                return self.journal.snapshot(request_id)
+            return None
 
     def owns(self, request: Request | None) -> bool:
         with self._lock:
@@ -170,15 +246,22 @@ class RequestRuntime:
 
     def cancel(self, request_id: str, *, remember_unknown: bool = False, reason: str = "user") -> dict | None:
         hooks: list[Callable[[], None]] = []
+        journal_error = None
         with self._lock:
             request = self._history.get(request_id)
             if request is None:
+                if self.journal is not None:
+                    previous = self.journal.snapshot(request_id)
+                    if previous is not None:
+                        return previous
                 if not remember_unknown:
                     return None
                 # Stop may reach the server before its original POST. Remember
                 # that intent so a delayed request cannot start afterwards.
                 request = Request(request_id, 0, "chat", state="cancelled", duration_ms=0, cancel_reason=reason)
                 request.cancelled.set()
+                if self.journal is not None:
+                    self.journal.record('turn.cancelled', request.payload(), insert=True)
                 self._history[request_id] = request
                 while len(self._history) > 100:
                     oldest = next(iter(self._history))
@@ -194,6 +277,11 @@ class RequestRuntime:
                     hooks = list(request._hooks)
                 request.state = "cancelling"
                 request.cancel_reason = reason
+                if self.journal is not None:
+                    try:
+                        self.journal.record('turn.cancelling', request.payload())
+                    except Exception as error:
+                        journal_error = error
                 self._emit("turn.cancelling", request)
             # Complete stop hooks before allowing a new request to acquire TTS.
             for callback in hooks:
@@ -201,14 +289,20 @@ class RequestRuntime:
                     callback()
                 except Exception:
                     logger.warning("Не удалось вызвать обработчик отмены запроса")
+            if journal_error is not None:
+                raise journal_error
             return request.payload()
 
     def finish(self, request: Request, state: str, *, reply: str = "") -> dict:
         with self._lock:
             if self._active is not request:
                 raise RuntimeError("Завершение запроса, не владеющего исполнителем")
-            request.state = "cancelled" if request.cancelled.is_set() else state
-            request.duration_ms = round((time.monotonic() - request.started) * 1000)
+            final_state = "cancelled" if request.cancelled.is_set() else state
+            duration = round((time.monotonic() - request.started) * 1000)
+            if self.journal is not None:
+                self.journal.record('turn.' + final_state, {**request.payload(), 'state': final_state, 'duration_ms': duration})
+            request.state = final_state
+            request.duration_ms = duration
             payload = {**request.payload(), "reply": reply if request.state == "completed" else ""}
             self._emit(f"turn.{request.state}", request, reply=payload["reply"])
             self._active = None

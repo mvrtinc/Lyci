@@ -66,4 +66,32 @@ test("real event handling clears cancelled confirmations and preserves the newer
   send("turn.completed", { request_id: "second", state: "completed", reply: "fresh answer" });
   assert.equal(useChatStore.getState().busy, false);
   assert.deepEqual(useChatStore.getState().messages.map((m) => m.text), ["fresh answer"]);
+
+  await t.test("a restarted backend reconciles the interrupted ID using GET without replaying the command", async () => {
+    globalThis.hookCleanup();
+    useChatStore.getState().clear();
+    useChatStore.getState().addOutgoingUser("create a file", "crashed");
+    const requests = [];
+    globalThis.fetch = async (path, init) => {
+      requests.push({ path, method: init?.method || "GET" });
+      if (path === "/api/state") return Response.json({
+        session_id: "restarted", cursor: 0, messages: [], busy: false,
+        status: "Готова", voice: "idle", emotion: "neutral", confirms: [], active_request: null,
+      });
+      if (path === "/api/chat/requests/crashed") return Response.json({
+        request_id: "crashed", state: "interrupted", source: "chat",
+        recovery_reason: "process_restart", actions: [{ action: "system.create_file", state: "unknown" }],
+      });
+      return Response.json(path === "/api/health" ? { database: { connected: false } }
+        : path === "/api/sessions" ? { items: [] } : { user: null, counts: {} });
+    };
+    useRealtime();
+    for (let i = 0; i < 6; i++) await new Promise(setImmediate);
+    assert.equal(useChatStore.getState().activeRequest, null);
+    assert.equal(useChatStore.getState().busy, false);
+    assert.match(useChatStore.getState().statusText, /прерван перезапуском/);
+    assert.deepEqual(useChatStore.getState().messages.map((m) => m.text), ["create a file"]);
+    assert.ok(requests.some((r) => r.path === "/api/chat/requests/crashed"));
+    assert.ok(requests.every((r) => r.method === "GET"));
+  });
 });

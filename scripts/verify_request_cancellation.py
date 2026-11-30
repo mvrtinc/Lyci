@@ -38,11 +38,14 @@ def verify(backend: Path) -> None:
                     "message": {"role": "assistant", "content": "Контрольный ответ."}}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
             }, ensure_ascii=False).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The crash-recovery check deliberately kills its client.
 
         def log_message(self, *args):
             pass
@@ -74,9 +77,12 @@ def verify(backend: Path) -> None:
             env.update(LYCI_DATA_DIR=folder, LYCI_RUNTIME_FILE=str(runtime_path), LYCI_PORT="8873")
             command = [sys.executable, str(backend)] if backend.suffix == ".py" else [str(backend)]
             with (diagnostics / "requests-console.log").open("w", encoding="utf-8") as log:
-                process = subprocess.Popen(command, cwd=backend.parent, env=env,
-                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-                try:
+                processes = []
+
+                def start_backend():
+                    process = subprocess.Popen(command, cwd=backend.parent, env=env,
+                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                    processes.append(process)
                     deadline = time.monotonic() + 120
                     while time.monotonic() < deadline:
                         if process.poll() is not None:
@@ -84,14 +90,16 @@ def verify(backend: Path) -> None:
                         try:
                             runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
                             with opener.open(runtime["url"] + "/api/health", timeout=2) as response:
-                                if json.load(response)["pid"] == process.pid:
-                                    break
+                                if json.load(response)["pid"] == process.pid and runtime.get('pid') == process.pid:
+                                    return process, runtime
                         except (OSError, ValueError):
                             pass
                         time.sleep(0.25)
                     else:
                         raise TimeoutError("Backend startup timed out")
 
+                try:
+                    process, runtime = start_backend()
                     def request(path, body=None):
                         req = urllib.request.Request(runtime["url"] + path,
                             data=None if body is None else json.dumps(body).encode(),
@@ -137,12 +145,47 @@ def verify(backend: Path) -> None:
                     assert request("/api/shutdown", {})["ok"]
                     assert process.wait(timeout=30) == 0
                     assert not runtime_path.exists()
-                    print("PASS: cancellation/drain, admission, ID reuse, early stop, next request and shutdown")
+                    process, runtime = start_backend()
+                    before = len(calls)
+                    for identifier_to_check, expected in ((identifier, 'cancelled'), (early, 'cancelled'), (fresh['request_id'], 'completed')):
+                        assert request(f'/api/chat/requests/{identifier_to_check}')['state'] == expected
+                        rejected('/api/chat/turn', {'text': 'No replay after restart', 'request_id': identifier_to_check})
+                    assert len(calls) == before
+                    entered.clear()
+                    release.clear()
+                    crashed = str(uuid4())
+                    with ThreadPoolExecutor() as executor:
+                        future = executor.submit(request, '/api/chat/turn', {'text': 'Crash check', 'request_id': crashed})
+                        try:
+                            assert entered.wait(60)
+                            process.kill()
+                            process.wait(timeout=15)
+                            try:
+                                future.result(timeout=15)
+                            except OSError:
+                                pass
+                            else:
+                                raise AssertionError('Killed backend must not return a successful response')
+                        finally:
+                            release.set()
+                    before = len(calls)
+                    process, runtime = start_backend()
+                    recovered = request(f'/api/chat/requests/{crashed}')
+                    assert recovered['state'] == 'interrupted' and recovered['recovery_reason'] == 'process_restart'
+                    rejected('/api/chat/turn', {'text': 'Must not repeat interrupted request', 'request_id': crashed})
+                    assert len(calls) == before
+                    assert not request('/api/state')['busy']
+                    assert request('/api/chat/turn', {'text': 'Fresh after crash', 'request_id': str(uuid4())})['state'] == 'completed'
+                    assert request('/api/shutdown', {})['ok']
+                    assert process.wait(timeout=30) == 0
+                    assert not runtime_path.exists()
+                    print("PASS: cancellation/drain, durable IDs, early stop, graceful restart, crash recovery without replay and shutdown")
                 finally:
                     release.set()
-                    if process.poll() is None:
-                        process.terminate()
-                        process.wait(timeout=15)
+                    for process in processes:
+                        if process.poll() is None:
+                            process.terminate()
+                            process.wait(timeout=15)
                     for path in (profile / "logs").glob("*.log"):
                         shutil.copy2(path, diagnostics / "requests-runtime.log")
     finally:

@@ -13,6 +13,78 @@ sys.path.insert(
 from core.proactive_bridge import ProactiveBridge  # noqa: E402
 
 
+def test_scheduler_starts_on_running_bridge_loop_after_hooks_are_installed(monkeypatch):
+    import asyncio
+    order = []
+
+    class Scheduler:
+        def start(self):
+            assert asyncio.get_running_loop() is bridge.loop
+            order.append('scheduler')
+
+        def stop(self):
+            pass
+
+    class Assistant:
+        scheduler = Scheduler()
+
+        async def shutdown(self):
+            order.append('shutdown')
+
+    async def create(**kwargs):
+        assert kwargs['start_scheduler'] is False
+        return Assistant()
+
+    monkeypatch.setattr('assistant.app.create_assistant', create)
+    bridge = ProactiveBridge(database_dsn='test')
+    monkeypatch.setattr(bridge, '_register_system_tools', lambda: order.append('hooks'))
+    try:
+        assert bridge.start(5)
+        assert order == ['hooks', 'scheduler']
+    finally:
+        bridge.stop(5)
+    assert order[-1] == 'shutdown'
+
+
+def test_bridge_shutdown_drains_native_tool_before_cancelling_loop_tasks():
+    import asyncio
+    import threading
+    from assistant.tools.registry import ToolRegistry
+
+    entered, release = threading.Event(), threading.Event()
+    effects = []
+
+    class Pool:
+        async def execute(self, *args):
+            pass
+
+    class Web:
+        def fetch_page(self, *args, **kwargs):
+            entered.set()
+            assert release.wait(8)
+            effects.append('finished')
+            return {'ok': True}
+
+    loop = asyncio.new_event_loop()
+    registry = ToolRegistry(Pool())
+    bridge = ProactiveBridge(web=Web())
+    bridge._assistant = SimpleNamespace(orchestrator=SimpleNamespace(tools=registry))
+    bridge._register_system_tools()
+    worker = loop.create_task(registry.run(user_id=1, action_type='fetch_page', params={'url':'https://example.test'}, autonomy_level=4, risk_action_types=()))
+    timer = threading.Timer(4, release.set)
+    try:
+        assert loop.run_until_complete(asyncio.to_thread(entered.wait, 3))
+        timer.start()
+        loop.run_until_complete(bridge._drain_tasks())
+        assert effects == ['finished']
+        assert worker.done() and not worker.cancelled()
+    finally:
+        release.set()
+        timer.cancel()
+        loop.run_until_complete(loop.shutdown_default_executor())
+        loop.close()
+
+
 def test_stop_during_startup_closes_the_created_assistant(monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor

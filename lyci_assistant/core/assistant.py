@@ -125,7 +125,10 @@ class LucyAssistant:
         self._lip_sync = LipSyncController(self._on_mouth_volume)
         # Голос и текст делят один lock, чтобы не гонять два LLM/TTS сразу
         self._process_lock = threading.Lock()
-        self.requests = RequestRuntime(self._process_lock)
+        from core.request_journal import RequestJournal
+        self.requests = RequestRuntime(self._process_lock, journal=RequestJournal(
+            config.base_dir / 'databases' / 'request_journal.sqlite3'))
+        self.proactive.journal = self.requests.journal
         # Отдельный лёгкий lock под _pending_exchange: оценка приходит из GUI-потока,
         # финализация — из голосового цикла; основной lock держал бы GUI дольше озвучки
         self._rating_lock = threading.RLock()

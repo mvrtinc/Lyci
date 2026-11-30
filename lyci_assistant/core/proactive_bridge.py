@@ -362,7 +362,9 @@ class ProactiveBridge:
                 ),
             )
             self._register_system_tools()
-            self._assistant.scheduler.start()
+            async def start_scheduler():
+                self._assistant.scheduler.start()
+            loop.run_until_complete(start_scheduler())
             logger.info(
                 "Проактивный движок запущен: PostgreSQL, OODA-цикл, планировщик "
                 "(автономия L%s, бюджет %s/день)",

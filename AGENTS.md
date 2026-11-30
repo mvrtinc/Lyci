@@ -29,7 +29,7 @@
 ## Проверки и сборка
 
 - Python 3.13; `python -m pytest -q`; для PostgreSQL нужен `LYCI_TEST_DATABASE_URL`. Не печатать DSN или credentials при настройке окружения.
-- `npm --prefix ui test`, `npm --prefix ui run build`, Ruff, `git diff --check`. Последний полный прогон: 320 Python-тестов и 17 тестов интерфейса. Локальный Ruff доступен в `build/check-tools/bin/ruff.exe`.
+- `npm --prefix ui test`, `npm --prefix ui run build`, Ruff, `git diff --check`. Последний полный прогон: 321 Python-тестов и 17 тестов интерфейса. Локальный Ruff доступен в `build/check-tools/bin/ruff.exe`.
 - `python build_exe.py --stage-ui --pyinstaller`; сборка backend может занимать много минут. Не менять код во время упаковки и не публиковать непроверенную сборку.
 - Полный конвейер: `python build_exe.py`. Сборка Tauri требует MSVC/Windows SDK; пользоваться `msvc_environment()` из build_exe.py.
 - Backend: `dist/lyci-server`; ресурсы установщика: `ui/src-tauri/resources/runtime`; portable: `dist/Lyci`; NSIS: `ui/src-tauri/target/release/bundle/nsis`.

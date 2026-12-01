@@ -69,6 +69,7 @@ class MemoryContext:
     degraded: list[str] = field(default_factory=list)
     episode_method: str = 'none'
     fact_method: str = 'none'
+    legacy_evidence: list[dict] = field(default_factory=list)
 
     def episodes_text(self, budget=600) -> str:
         lines, remaining = [], budget
@@ -106,10 +107,11 @@ class ProactiveMemoryAdapter:
 
 
 class MemoryManager:
-    def __init__(self, cfg, adapter: ProactiveMemoryAdapter, *, guard: Callable | None = None):
+    def __init__(self, cfg, adapter: ProactiveMemoryAdapter, *, guard: Callable | None = None, legacy_adapter=None):
         if cfg.memory_read_mode not in MODES:
             raise ValueError('Неизвестный режим чтения памяти')
         self.cfg, self.adapter, self.guard = cfg, adapter, guard
+        self.legacy_adapter = legacy_adapter
 
     def check(self):
         if self.guard is not None:
@@ -168,6 +170,22 @@ class MemoryManager:
         return context
 
     async def read(self, query, user_id, dialog, embedding):
+        context, metrics = await self._read_current(query, user_id, dialog, embedding)
+        legacy_mode = self.cfg.legacy_memory_read_mode
+        if self.legacy_adapter is not None and legacy_mode != 'off' and self.cfg.memory_read_mode != 'legacy' and episodic_query(query):
+            self.check()
+            try:
+                rows, report = await self.legacy_adapter.retrieve(query, user_id, recent=recent_recall(query))
+            except Exception:
+                rows, report = [], {'records': 0, 'degraded': ['legacy']}
+            self.check()
+            metrics['legacy'] = {'mode': legacy_mode, 'candidates': len(rows), 'records': report['records'], 'degraded': report['degraded']}
+            if legacy_mode == 'unified' and self.cfg.memory_read_mode == 'unified':
+                canonical = {' '.join(str(row.get('fact', row.get('summary', ''))).casefold().split()) for row in context.facts + context.episodes}
+                context.legacy_evidence = [row for row in rows if ' '.join(row['text'].casefold().split()) not in canonical]
+        return context, metrics
+
+    async def _read_current(self, query, user_id, dialog, embedding):
         mode = self.cfg.memory_read_mode
         if mode == 'legacy':
             old = await self.legacy(query, user_id, dialog, embedding)

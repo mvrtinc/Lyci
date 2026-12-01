@@ -32,6 +32,10 @@ class MemoryBridge:
     def available(self) -> bool:
         return self._system is not None
 
+    @property
+    def source_directory(self) -> Path | None:
+        return self._system.config.base_dir / 'data' if self._system else None
+
     def query_context(self, user_input: str) -> str:
         if not self._system:
             return ""

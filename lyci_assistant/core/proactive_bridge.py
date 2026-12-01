@@ -41,12 +41,13 @@ class ProactiveBridge:
 
     def __init__(self, notifier: ProactiveNotifier | None = None,
                  persona: str = "", system: Any = None, web: Any = None,
-                 database_dsn: str = "") -> None:
+                 database_dsn: str = "", legacy_sources: dict | None = None) -> None:
         self._notifier = notifier
         self.persona = persona.strip()   # персона Люси, дописывается в промпты при старте
         self.system = system             # SystemController Люси (или None) — системные инструменты OODA
         self.web = web                   # WebSearch Люси (или None) — поиск/чтение страниц в OODA
         self.database_dsn = database_dsn
+        self.legacy_sources = dict(legacy_sources) if legacy_sources else None
         self._lifecycle_lock = threading.Lock()
         self._stop_requested = threading.Event()
         self._assistant: Any = None
@@ -366,6 +367,9 @@ class ProactiveBridge:
                     cfg=cfg, notifier=self._notify, start_scheduler=False,
                 ),
             )
+            if self.legacy_sources:
+                from assistant.memory.legacy import LegacyMemoryAdapter
+                self._assistant.orchestrator.legacy_memory = LegacyMemoryAdapter(**self.legacy_sources)
             self._register_system_tools()
             async def start_scheduler():
                 self._assistant.scheduler.start()

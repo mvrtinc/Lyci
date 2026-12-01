@@ -75,10 +75,17 @@ class AppConfig:
     fact_min_similarity: float = 0.19  # ниже порога факт не попадает в промпт
     memory_read_mode: str = 'unified'
     episode_min_similarity: float = 0.19
+    task_execution_enabled: bool = True
+    task_max_steps: int = 16
+    task_max_tokens: int = 8000
+    task_timeout_s: float = 240.
+    task_review_enabled: bool = True
     scheduler: dict[str, Any] = field(default_factory=dict)
     prompts: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
+        if not 1 <= self.task_max_steps <= 32 or not 256 <= self.task_max_tokens <= 16000 or not 1 <= self.task_timeout_s <= 300:
+            raise ValueError('Недопустимые лимиты выполнения задачи')
         if self.memory_read_mode not in ('legacy', 'shadow', 'unified'):
             raise ValueError('Режим памяти должен быть legacy, shadow или unified')
         for value in (self.episode_min_similarity, self.fact_min_similarity):
@@ -123,6 +130,11 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         short_term_window=int(mem.get("short_term_window", 12)),
         memory_read_mode=str(mem.get('read_mode', 'unified')),
         episode_min_similarity=float(mem.get('episode_min_similarity', 0.19)),
+        task_execution_enabled=bool(raw.get('tasks', {}).get('enabled', True)),
+        task_max_steps=int(raw.get('tasks', {}).get('max_steps', 16)),
+        task_max_tokens=int(raw.get('tasks', {}).get('max_tokens', 8000)),
+        task_timeout_s=float(raw.get('tasks', {}).get('timeout_s', 240)),
+        task_review_enabled=bool(raw.get('tasks', {}).get('review_enabled', True)),
         approval_ttl_seconds=float(raw.get("approvals", {}).get("ttl_seconds", 120.0)),
         respond_max_tokens=int(raw.get("ooda", {}).get("respond_max_tokens", 700)),
         compose_max_tokens=int(raw.get("ooda", {}).get("compose_max_tokens", 200)),

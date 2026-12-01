@@ -43,6 +43,7 @@ from ..memory.episodes import EpisodeStore
 from ..memory.facts import FactStore
 from ..memory.short_term import ShortTermMemory
 from ..memory.manager import MemoryManager, ProactiveMemoryAdapter
+from ..task_execution import TaskExecutor, task_request, followup, ONGOING
 from ..rag.hybrid import DocumentStore
 from ..security import redact
 from ..tools.registry import ToolRegistry
@@ -113,6 +114,8 @@ class OODAOrchestrator:
         # Последний удачный веб-поиск per-user: «открой её» через ход обязано
         # найти ссылку, даже если окно диалога её уже вытеснило.
         self._last_search: dict[int, dict[str, Any]] = {}
+        self._task_goals: dict[int, str] = {}
+        self._task_status: dict[int, str] = {}
 
     # -- публичный вход ----------------------------------------------------
 
@@ -145,6 +148,40 @@ class OODAOrchestrator:
 
         # Контекст: факты + документы + цели (гибридный поиск по смыслу)
         context = await self._gather_context(obs, st)
+
+        previous = self._task_goals.get(obs.user_id, '')
+        if obs.source == 'user' and self.cfg.task_execution_enabled and self.tools.get('verify_file') is not None:
+            if re.fullmatch(r'\s*(приступай|продолжай|добавляй|доделывай)[.!\s]*', obs.text, re.I) and (not previous or self._task_status.get(obs.user_id) == 'done'):
+                reply = 'Уточни, что нужно сделать дальше: активного незавершённого поручения нет.'
+                st.add('assistant', reply)
+                return OODAResult(mode='do_and_notify', reply=reply)
+        if (obs.source == 'user' and self.cfg.task_execution_enabled
+                and self.tools.get('verify_file') is not None
+                and task_request(obs.text, previous) and not _is_howto_question(obs.text)):
+            goal = (previous + '\nУточнение пользователя: ' + obs.text) if followup(obs.text) else obs.text
+            self._task_goals[obs.user_id] = goal[-12000:]
+
+            async def run_step(action, params):
+                blocked = await self._apply_guardrails(obs, 'do_and_notify', action)
+                if blocked:
+                    return {'ok': False, 'denied': True, 'message': blocked}
+                params['user_id'] = obs.user_id
+                return await self.tools.run(user_id=obs.user_id, action_type=action, params=params,
+                    autonomy_level=self.cfg.autonomy_level, risk_action_types=self.cfg.risk_action_types,
+                    is_proactive=False, mode='do_and_notify')
+
+            outcome = await TaskExecutor(self.cfg, self.main_llm, self.tools, user_id=obs.user_id,
+                guard=getattr(self.tools, 'before_execute', None)).execute(goal, self._respond_prompt(obs, context), run_step)
+            self._task_status[obs.user_id] = outcome.status
+            if outcome.approval:
+                pending = outcome.approval
+                result = pending['result']
+                return await self._hitl_reply(obs, st, pending['action'], pending['params'],
+                    understanding=goal[:300], rationale='следующий шаг поручения', reason=result.get('reason', ''),
+                    trace=ActionTrace(**result['trace']) if result.get('trace') else None)
+            st.add('assistant', outcome.reply)
+            return OODAResult(mode='do_and_notify', reply=outcome.reply, action_type='task',
+                action_result={'status': outcome.status, 'steps': len(outcome.steps)}, understanding=goal[:300])
 
         # -------- Respond: ориентация + решение одним вызовом LLM --------
         decision = await self._respond(obs, context)
@@ -209,6 +246,8 @@ class OODAOrchestrator:
         else:
             # defer или чистый ответ — действие не выполняется
             reply = user_message
+            if obs.source == 'user' and task_request(obs.text, previous) and (ONGOING.search(reply) or re.search(r'я (?:создала|добавила|открыла|нашла|изменила)', reply, re.I)):
+                reply = 'Я не выполнила это поручение. После этого ответа работа в фоне не продолжается.'
 
         # -------- Ответ пользователю --------
         if obs.source == "user" and reply:

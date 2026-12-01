@@ -33,7 +33,7 @@
 ## Проверки и сборка
 
 - Python 3.13; `python -m pytest -q`; для PostgreSQL нужен `LYCI_TEST_DATABASE_URL`. Не печатать DSN или credentials при настройке окружения.
-- `npm --prefix ui test`, `npm --prefix ui run build`, Ruff, `git diff --check`. Последний полный прогон: 352 Python-теста и 17 тестов интерфейса (интерфейс в этапе памяти не менялся). Локальный Ruff доступен в `build/check-tools/bin/ruff.exe`.
+- `npm --prefix ui test`, `npm --prefix ui run build`, Ruff, `git diff --check`. Последний полный прогон: 376 Python-тестов и 17 тестов интерфейса (интерфейс в этапах памяти/поручений не менялся). Локальный Ruff доступен в `build/check-tools/bin/ruff.exe`.
 - `python build_exe.py --stage-ui --pyinstaller`; сборка backend может занимать много минут. Не менять код во время упаковки и не публиковать непроверенную сборку.
 - Полный конвейер: `python build_exe.py`. Сборка Tauri требует MSVC/Windows SDK; пользоваться `msvc_environment()` из build_exe.py.
 - Backend: `dist/lyci-server`; ресурсы установщика: `ui/src-tauri/resources/runtime`; portable: `dist/Lyci`; NSIS: `ui/src-tauri/target/release/bundle/nsis`.
@@ -48,6 +48,7 @@
 - Публичный репозиторий: https://github.com/mvrtinc/Lyci ; релиз v2.0.0.
 - Долговечный журнал развивается в ветке `codex/durable-request-journal`, черновик PR: https://github.com/mvrtinc/Lyci/pull/1 . Эти изменения ещё не включены в main и публичный установщик v2.0.0. Для продолжения этой работы брать указанную ветку, а не начинать заново от main.
 - Первый этап чтения трёх слоёв памяти находится поверх неё в `codex/three-layer-memory`, черновик PR: https://github.com/mvrtinc/Lyci/pull/2 (base — ветка PR #1). Для продолжения памяти брать ветку #2. Не менять base на main до включения зависимого аудита.
+- Ограниченное выполнение поручений: `codex/verified-task-execution`, PR https://github.com/mvrtinc/Lyci/pull/3 поверх #2. Для продолжения текущей работы брать ветку #3; исходники уже содержат первый этап памяти. Локальная Qwen 3B на CPU не прошла проверку поручения по времени (около 2–3 токенов/с при обработке контекста); не выдавать механические тесты за доказательство качества модели.
 - Публичная история создана чистым снимком текущего кода. Старая локальная история исходной рабочей папки с ней не связана. Не отправлять старую историю и не делать force push. Для дальнейшей публикации брать свежий клон публичного репозитория и переносить проверенные изменения.
 - При первой публикации отдельный клон для отправки находился в `build/github-source-20261130`; это временная локальная папка, не часть исходников.
 

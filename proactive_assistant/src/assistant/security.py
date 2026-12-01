@@ -109,6 +109,7 @@ def requires_hitl(
                        "add_document",
                        "open_url", "launch_app", "open_path", "list_dir",
                        "create_dir", "create_file",
+                       "read_file", "write_file", "verify_file", "search_files", "find_apps", "assistant_info",
                        "move_path", "copy_path", "delete_path",
                        "web_search", "fetch_page"}:
         return RiskVerdict(False)

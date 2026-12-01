@@ -30,7 +30,7 @@ logger = logging.getLogger("lucy.proactive")
 _ROOT = Path(__file__).resolve().parents[2]           # корень репозитория
 _PA_SRC = _ROOT / "proactive_assistant" / "src"
 _START_TIMEOUT_S = 60.0   # открытие пула + регистрация задач планировщика
-_HANDLE_TIMEOUT_S = 180.0  # OODA = один вызов LLM (+ прогрев prefix-cache при холодном старте)
+_HANDLE_TIMEOUT_S = 360.0  # Includes bounded task execution and verification.
 
 # (user_id, message) — приходит из asyncio-потока движка
 ProactiveNotifier = Callable[[str, str], None]
@@ -487,6 +487,33 @@ class ProactiveBridge:
                      ["path", "content"],
                      lambda p: controller.create_file(str(p.get("path", "")),
                                                       str(p.get("content", "")))),
+                spec('read_file', 'Прочитать текстовый UTF-8 файл и получить sha256 перед изменением.',
+                     {'path': {'type': 'string'}}, ['path'], lambda p: controller.read_file(p['path'])),
+                spec('write_file', 'Записать полный текст файла. Для существующего файла сначала read_file, передать expected_sha256. Перезапись требует подтверждения и сохраняет backup.',
+                     {'path': {'type': 'string'}, 'content': {'type': 'string'}, 'expected_sha256': {'type': 'string'}},
+                     ['path', 'content'], lambda p: controller.write_file(p['path'], p['content'], p.get('expected_sha256', ''))),
+                spec('verify_file', 'Проверить файл с диска: UTF-8, SHA256; HTML-структуру, подробность и анимации.',
+                     {'path': {'type': 'string'}, 'detailed': {'type': 'boolean'}, 'animated': {'type': 'boolean'}}, ['path'],
+                     lambda p: controller.verify_file(p['path'], p.get('detailed', False), p.get('animated', False))),
+                spec('search_files', 'Найти файл по части имени в Desktop, Documents, Downloads и OneDrive; возвращает границы и полноту поиска. query — только имя/часть имени, без слов «открой/найди».',
+                     {'query': {'type': 'string'}, 'root': {'type': 'string'}}, ['query'],
+                     lambda p: controller.search_files(p['query'], p.get('root', ''))),
+                spec('find_apps', 'Найти установленные Windows-приложения по имени, включая приложения Microsoft Store.',
+                     {'query': {'type': 'string'}}, ['query'], lambda p: controller.find_apps(p['query'])),
+                spec('assistant_info', 'Проверенные технические сведения о текущем ассистенте для документации; без секретов.',
+                     {}, [], lambda p: {'ok': True, 'name': 'Lyci', 'version': '2.0.0',
+                         'configured_primary_model': self._assistant.cfg.llm_main.model,
+                         'active_fallback_model_verified': False,
+                         'architecture': ['Windows Tauri + React/Zustand', 'Python FastAPI + WebSocket',
+                             'OODA + проверяемое последовательное выполнение инструментов',
+                             'Диалог: ShortTermMemory и JSONL', 'Эпизоды: PostgreSQL + pgvector',
+                             'Важные факты: PostgreSQL memory_facts', 'Отмена: кооперативная, с ожиданием нативных потоков',
+                             'Аудит действий: PostgreSQL, запросов: SQLite', 'TTS: Silero/XTTS/Edge',
+                             'STT/VAD: локальные компоненты; конкретный выбор — в настройках'],
+                         'limitations': ['Задачи выполняются только пока жив текущий запрос; после выхода выполнение не продолжается',
+                             'HTML проверяется структурно; визуальная красота не доказана автоматической проверкой',
+                             'Модель может ошибаться, сложные факты требуют источников',
+                             'Старые graph/wiki/Chroma ещё не полностью перенесены']}),
                 spec("move_path",
                      "Переместить файл или папку (подтверждение обязательно).",
                      {"source": {"type": "string"}, "destination": {"type": "string"}},

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 from core.requests import RequestCancelled, check_cancelled, recorded_action
 import os
@@ -154,6 +155,8 @@ class SystemController:
         self.aliases_path = aliases_path
         self.aliases = load_aliases(aliases_path)
         self.confirm_callback = confirm_callback
+        from core.task_files import TextFiles
+        self.text_files = TextFiles(self)
 
     def reload_aliases(self) -> None:
         self.aliases = load_aliases(self.aliases_path)
@@ -316,8 +319,18 @@ class SystemController:
                 # Без shell=True: ищем исполняемый файл в PATH и запускаем списком аргументов
                 exe = shutil.which(resolved)
                 if not exe:
+                    matches = self.find_apps(raw)
+                    items = matches.get('items', [])
+                    if len(items) == 1:
+                        app = items[0]
+                        if self._target_is_protected(app['id']) or any(name in app['name'].lower() for name in ('powershell', 'command prompt', 'командная строка', 'terminal', 'терминал')):
+                            if not self._confirm_system('запустить системную программу', app['name']):
+                                return {'ok': False, 'message': 'Запуск не подтверждён'}
+                        os.startfile('shell:AppsFolder\\' + app['id'])
+                        return {'ok': True, 'message': 'Запрос запуска отправлен: ' + app['name'], 'app_id': app['id']}
                     return {
                         "ok": False,
+                        "candidates": items,
                         "message": (
                             f"Не удалось найти приложение «{resolved}». "
                             "Укажи точное имя или путь."
@@ -421,13 +434,59 @@ class SystemController:
                 return {"ok": False,
                         "message": f"Файл уже существует — не перезаписываю: {target}"}
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(str(content or ""), encoding="utf-8")
-            return {"ok": True, "message": f"Создала файл: {target}", "path": str(target)}
+            encoded = str(content or '').encode('utf-8')
+            with target.open('xb') as stream:
+                stream.write(encoded)
+            actual = target.read_bytes()
+            if actual != encoded:
+                raise OSError('Содержимое после записи не совпало')
+            return {"ok": True, "message": f"Создала файл: {target}", "path": str(target),
+                    'sha256': hashlib.sha256(actual).hexdigest(), 'bytes': len(actual)}
         except Exception as error:
             return {"ok": False, "message": f"Не удалось создать файл: {error}"}
 
     def _expand(self, path: str) -> Path:
         return Path(os.path.expandvars(os.path.expanduser(path.strip())))
+
+    def find_apps(self, query: str) -> dict:
+        check_cancelled()
+        try:
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress'],
+                capture_output=True, text=True, encoding='utf-8-sig', timeout=10,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=True)
+            rows = json.loads(result.stdout or '[]')
+            rows = rows if isinstance(rows, list) else [rows]
+            key = normalize_key(query)
+            exact = [r for r in rows if normalize_key(r.get('Name', '')) == key]
+            matches = exact or [r for r in rows if key in normalize_key(r.get('Name', ''))]
+            return {'ok': True, 'items': [{'name': r['Name'], 'id': r['AppID']} for r in matches[:20]]}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {'ok': False, 'message': 'Каталог установленных приложений недоступен; это не означает, что программы нет.'}
+
+    def search_files(self, query: str, root: str = '') -> dict:
+        from core.task_files import search_files
+        roots = [self._resolve_user_path(root)] if root else [Path.home() / name for name in ('Desktop', 'Documents', 'Downloads', 'OneDrive/Desktop', 'OneDrive/Documents')]
+        return search_files(query, roots)
+
+    def read_file(self, path: str) -> dict:
+        try:
+            return self.text_files.read(path)
+        except (OSError, ValueError) as error:
+            return {'ok': False, 'message': str(error)}
+
+    @recorded_action('system.write_file')
+    def write_file(self, path: str, content: str, expected_sha256: str = '') -> dict:
+        try:
+            return self.text_files.write(path, content, expected_sha256)
+        except (OSError, ValueError) as error:
+            return {'ok': False, 'message': str(error)}
+
+    def verify_file(self, path: str, detailed: bool = False, animated: bool = False) -> dict:
+        try:
+            return self.text_files.verify(path, detailed=detailed, animated=animated)
+        except (OSError, ValueError) as error:
+            return {'ok': False, 'message': str(error)}
 
     @recorded_action("system.move_path")
     def move_path(self, source: str, destination: str) -> dict:

@@ -150,3 +150,10 @@ def test_export_for_another_owner_is_rejected(adapter, tmp_path):
     with pytest.raises(PermissionError):
         export_legacy_snapshot(adapter, 2, tmp_path/'other.zip')
     assert not (tmp_path/'other.zip').exists()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_rejects_late_archive_reads(adapter):
+    await adapter.drain()
+    with pytest.raises(RuntimeError, match='завершает работу'):
+        await adapter.retrieve('Lyci', 1)

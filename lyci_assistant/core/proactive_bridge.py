@@ -58,6 +58,11 @@ class ProactiveBridge:
 
     # -- состояние --------------------------------------------------------
 
+    def _check_execution(self) -> None:
+        check_cancelled()
+        if self._stop_requested.is_set():
+            raise RequestCancelled()
+
     @property
     def enabled(self) -> bool:
         """Готов ли движок принимать реплики (БД доступна, старт прошёл)."""
@@ -312,6 +317,9 @@ class ProactiveBridge:
             # Do not cancel the shielded to_thread task itself: its OS worker
             # cannot be cancelled and still owns the pending side effect.
             await tools.drain()
+        legacy = getattr(getattr(self._assistant, 'orchestrator', None), 'legacy_memory', None)
+        if legacy is not None and hasattr(legacy, 'drain'):
+            await legacy.drain()
         current = asyncio.current_task()
         tasks = [
             task for task in asyncio.all_tasks()
@@ -422,11 +430,11 @@ class ProactiveBridge:
         controller = self.system
         web = self.web
         if self._assistant is not None:
-            self._assistant.orchestrator.tools.before_execute = check_cancelled
+            self._assistant.orchestrator.tools.before_execute = self._check_execution
             self._assistant.orchestrator.tools.execution_context = lambda action: action_context(
                 action, journal=getattr(self, 'journal', None))
             self._assistant.orchestrator.memory_should_continue = lambda: (
-                current_request() is None or not current_request().cancelled.is_set())
+                not self._stop_requested.is_set() and (current_request() is None or not current_request().cancelled.is_set()))
 
             def track_memory_job(task) -> None:
                 request = current_request()

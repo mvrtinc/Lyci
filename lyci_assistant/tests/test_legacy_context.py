@@ -1,5 +1,9 @@
+import asyncio
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
+import pytest
 
 from core.assistant import LucyAssistant
 
@@ -36,3 +40,36 @@ def test_legacy_rollback_preserves_former_read_path():
     assert obj.generate_reply('Расскажи о памяти') == 'Ответ из PostgreSQL'
     obj.memory.query_context.assert_called_once()
     obj._ask_via_ooda.assert_called_once_with('Расскажи о памяти', 'legacy context', screen_context='')
+
+def test_bridge_shutdown_waits_for_native_archive_read_beyond_general_timeout(tmp_path):
+    from core.proactive_bridge import ProactiveBridge
+    from assistant.memory.legacy import LegacyMemoryAdapter
+    adapter = LegacyMemoryAdapter(tmp_path / "memory", tmp_path / "rag")
+
+    async def scenario():
+        started, finished = threading.Event(), threading.Event()
+        def slow_snapshot(user_id):
+            started.set()
+            time.sleep(3.4)
+            finished.set()
+            return [], {'records': 0, 'by_layer': {}, 'degraded': []}
+        adapter.snapshot = slow_snapshot
+        bridge = ProactiveBridge()
+        bridge._assistant = SimpleNamespace(orchestrator=SimpleNamespace(legacy_memory=adapter))
+        read = asyncio.create_task(adapter.retrieve('Lyci', 1))
+        assert await asyncio.to_thread(started.wait, 1)
+        await bridge._drain_tasks()
+        assert finished.is_set(), 'Native archive worker survived bridge task cancellation'
+        assert not read.cancelled()
+        await read
+    asyncio.run(scenario())
+
+
+def test_bridge_rejects_late_tool_execution_after_stop_requested():
+    from core.proactive_bridge import ProactiveBridge
+    from core.requests import RequestCancelled
+    bridge = ProactiveBridge()
+    bridge._check_execution()
+    bridge._stop_requested.set()
+    with pytest.raises(RequestCancelled):
+        bridge._check_execution()

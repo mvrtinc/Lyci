@@ -29,6 +29,8 @@ class LegacyMemoryAdapter:
         self.memory_dir, self.rag_dir = Path(memory_dir), Path(rag_dir)
         self.chroma_db = Path(chroma_db) if chroma_db else None
         self.owner_id, self.namespace = owner_id, namespace
+        self._running_reads = set()
+        self._closing = False
 
     @classmethod
     def from_profile(cls, root, *, owner_id=1, namespace='profile'):
@@ -144,12 +146,17 @@ class LegacyMemoryAdapter:
         return records, {'records': len(records), 'by_layer': dict(Counter(r['layer'] for r in records)), 'degraded': degraded}
 
     async def retrieve(self, query, user_id, *, recent=False):
+        if self._closing:
+            raise RuntimeError('Адаптер архива завершает работу')
         task = asyncio.create_task(asyncio.to_thread(self.snapshot, user_id))
+        self._running_reads.add(task)
         try:
             records, report = await asyncio.shield(task)
         except asyncio.CancelledError:
             await task
             raise
+        finally:
+            self._running_reads.discard(task)
         query_tokens = tokens(query)
         candidates = []
         for record in records:
@@ -172,6 +179,12 @@ class LegacyMemoryAdapter:
             if len(selected) >= 3:
                 break
         return selected, report
+
+    async def drain(self):
+        self._closing = True
+        reads = list(self._running_reads)
+        if reads:
+            await asyncio.gather(*(asyncio.shield(task) for task in reads), return_exceptions=True)
 
 
 def export_legacy_snapshot(adapter, user_id, destination):

@@ -41,12 +41,13 @@ class ProactiveBridge:
 
     def __init__(self, notifier: ProactiveNotifier | None = None,
                  persona: str = "", system: Any = None, web: Any = None,
-                 database_dsn: str = "") -> None:
+                 database_dsn: str = "", legacy_sources: dict | None = None) -> None:
         self._notifier = notifier
         self.persona = persona.strip()   # персона Люси, дописывается в промпты при старте
         self.system = system             # SystemController Люси (или None) — системные инструменты OODA
         self.web = web                   # WebSearch Люси (или None) — поиск/чтение страниц в OODA
         self.database_dsn = database_dsn
+        self.legacy_sources = dict(legacy_sources) if legacy_sources else None
         self._lifecycle_lock = threading.Lock()
         self._stop_requested = threading.Event()
         self._assistant: Any = None
@@ -56,6 +57,11 @@ class ProactiveBridge:
         self._start_error = ""
 
     # -- состояние --------------------------------------------------------
+
+    def _check_execution(self) -> None:
+        check_cancelled()
+        if self._stop_requested.is_set():
+            raise RequestCancelled()
 
     @property
     def enabled(self) -> bool:
@@ -311,6 +317,9 @@ class ProactiveBridge:
             # Do not cancel the shielded to_thread task itself: its OS worker
             # cannot be cancelled and still owns the pending side effect.
             await tools.drain()
+        legacy = getattr(getattr(self._assistant, 'orchestrator', None), 'legacy_memory', None)
+        if legacy is not None and hasattr(legacy, 'drain'):
+            await legacy.drain()
         current = asyncio.current_task()
         tasks = [
             task for task in asyncio.all_tasks()
@@ -366,6 +375,9 @@ class ProactiveBridge:
                     cfg=cfg, notifier=self._notify, start_scheduler=False,
                 ),
             )
+            if self.legacy_sources:
+                from assistant.memory.legacy import LegacyMemoryAdapter
+                self._assistant.orchestrator.legacy_memory = LegacyMemoryAdapter(**self.legacy_sources)
             self._register_system_tools()
             async def start_scheduler():
                 self._assistant.scheduler.start()
@@ -418,11 +430,11 @@ class ProactiveBridge:
         controller = self.system
         web = self.web
         if self._assistant is not None:
-            self._assistant.orchestrator.tools.before_execute = check_cancelled
+            self._assistant.orchestrator.tools.before_execute = self._check_execution
             self._assistant.orchestrator.tools.execution_context = lambda action: action_context(
                 action, journal=getattr(self, 'journal', None))
             self._assistant.orchestrator.memory_should_continue = lambda: (
-                current_request() is None or not current_request().cancelled.is_set())
+                not self._stop_requested.is_set() and (current_request() is None or not current_request().cancelled.is_set()))
 
             def track_memory_job(task) -> None:
                 request = current_request()

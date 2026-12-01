@@ -80,10 +80,13 @@ class AppConfig:
     task_max_tokens: int = 8000
     task_timeout_s: float = 240.
     task_review_enabled: bool = True
+    legacy_memory_read_mode: str = 'shadow'
     scheduler: dict[str, Any] = field(default_factory=dict)
     prompts: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
+        if self.legacy_memory_read_mode not in ('off', 'shadow', 'unified'):
+            raise ValueError('Режим старой памяти должен быть off, shadow или unified')
         if not 1 <= self.task_max_steps <= 32 or not 256 <= self.task_max_tokens <= 16000 or not 1 <= self.task_timeout_s <= 300:
             raise ValueError('Недопустимые лимиты выполнения задачи')
         if self.memory_read_mode not in ('legacy', 'shadow', 'unified'):
@@ -129,6 +132,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         episode_min_importance=float(mem.get("episode_min_importance", 0.3)),
         short_term_window=int(mem.get("short_term_window", 12)),
         memory_read_mode=str(mem.get('read_mode', 'unified')),
+        legacy_memory_read_mode=str(mem.get('legacy_read_mode', 'shadow')),
         episode_min_similarity=float(mem.get('episode_min_similarity', 0.19)),
         task_execution_enabled=bool(raw.get('tasks', {}).get('enabled', True)),
         task_max_steps=int(raw.get('tasks', {}).get('max_steps', 16)),

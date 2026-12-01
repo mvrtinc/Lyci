@@ -51,6 +51,7 @@ autonomy:
     - git_push
 
 memory:
+  legacy_read_mode: shadow         # off / shadow / unified; архивные сведения остаются непроверенными
   read_mode: unified              # legacy / shadow / unified; запись остаётся в текущих stores
   episode_min_similarity: 0.19    # отсекает нерелевантные эпизоды при поиске по смыслу
   fact_confidence_threshold: 0.55   # факты ниже порога не сохраняются

@@ -4,6 +4,7 @@
 
 import json
 import logging
+from pathlib import Path
 import re
 import threading
 from datetime import datetime
@@ -113,6 +114,9 @@ class LucyAssistant:
             persona=config.system_prompt,
             system=self.llm.system_controller if config.system_tools_enabled else None,
             web=self.llm.web_search if config.web_tools_enabled else None,
+            legacy_sources={'memory_dir': getattr(self.memory, 'source_directory', None) or config.base_dir / 'memory_system/data',
+                'rag_dir': Path(getattr(self.rag, '_user_path', config.base_dir / 'databases/user_memory/facts.json')).parents[1],
+                'chroma_db': config.chroma_db_dir / 'chroma.sqlite3', 'owner_id': 1, 'namespace': 'profile'},
         )
         # Realtime-режим подменяет озвучку проактивных сообщений своим
         # обработчиком (см. realtime.service); None — обычный TTS-поток.
@@ -480,14 +484,13 @@ class LucyAssistant:
 
         if answer is None:
             check_cancelled()
-            memory_context = (
-                self.memory.query_context(user_text) if self.memory.available else ""
-            )
-            context = self.rag.build_context(
-                user_text,
-                recent_dialogue=self._recent_dialogue_context(),
-                extra_context=memory_context,
-            )
+            def legacy_context():
+                memory_context = self.memory.query_context(user_text) if self.memory.available else ''
+                return self.rag.build_context(user_text, recent_dialogue=self._recent_dialogue_context(), extra_context=memory_context)
+
+            engine = getattr(self.proactive, 'assistant_obj', None)
+            canonical = self.proactive.enabled and getattr(getattr(engine, 'cfg', None), 'memory_read_mode', 'legacy') != 'legacy'
+            context = '' if canonical else legacy_context()
             check_cancelled()
             # Сначала OODA-цикл (память PostgreSQL, цели, проактивность);
             # при недоступности движка — привычный путь llm.ask + RAG
@@ -496,6 +499,8 @@ class LucyAssistant:
             )
             if answer is None:
                 check_cancelled()
+                if canonical:
+                    context = legacy_context()
                 plain_context = context
                 if screen_context:
                     plain_context = (

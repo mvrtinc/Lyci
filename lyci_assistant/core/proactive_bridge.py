@@ -185,6 +185,31 @@ class ProactiveBridge:
             logger.warning("Решение по HITL-заявке не применилось: %s", error)
             return {"ok": False, "error": str(error)}
 
+    def commit_memory(self, user_text: str, reply: str, *, user_id: int = 1) -> bool:
+        """Accept the completed exchange once; False permits the legacy path.
+
+        Registration runs on the bridge loop with the request context, so its
+        background task remains owned by the active request until drained.
+        An uncertain registration is raised, never retried via another writer.
+        """
+        if not self.enabled or self._loop is None:
+            return False
+        engine = self._assistant.orchestrator
+        if engine.cfg.memory_write_mode != 'unified':
+            return False
+        self._check_execution()
+        request = current_request()
+        turn_id = request.request_id if request is not None else None
+
+        async def register():
+            self._check_execution()
+            from assistant.ooda.orchestrator import Observation
+            engine._spawn_memory_jobs(Observation(user_id, user_text), reply, turn_id=turn_id)
+            return True
+
+        future = asyncio.run_coroutine_threadsafe(register(), self._loop)
+        return future.result()
+
     def remember(self, role: str, text: str, *, user_id: int = 1) -> None:
         """Дописать реплику в окно диалога OODA (например, ответ llm.ask).
 
@@ -430,6 +455,7 @@ class ProactiveBridge:
         controller = self.system
         web = self.web
         if self._assistant is not None:
+            self._assistant.orchestrator.memory_committed_by_host = True
             self._assistant.orchestrator.tools.before_execute = self._check_execution
             self._assistant.orchestrator.tools.execution_context = lambda action: action_context(
                 action, journal=getattr(self, 'journal', None))

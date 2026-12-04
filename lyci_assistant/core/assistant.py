@@ -521,14 +521,17 @@ class LucyAssistant:
     def _commit_turn(self, user_text: str, answer: str) -> None:
         """Побочные эффекты хода: факты, память, диалог и оценка ответа."""
         check_cancelled()
-        saved_facts = self.rag.extract_and_save_facts(
-            user_text, answer, self.llm.extract_facts,
-        )
-        check_cancelled()
-        if self.memory.available:
-            self.memory.ingest(user_text, answer, facts=saved_facts)
-        check_cancelled()
         self._save_dialogue(user_text, answer)
+        check_cancelled()
+        accepted = self.proactive.commit_memory(user_text, answer)
+        if not accepted:
+            saved_facts = self.rag.extract_and_save_facts(
+                user_text, answer, self.llm.extract_facts,
+            )
+            check_cancelled()
+            if self.memory.available:
+                self.memory.ingest(user_text, answer, facts=saved_facts)
+        check_cancelled()
         self._set_pending_exchange(user_text, answer)
 
     def process_speech_volume(self, volume: float) -> None:

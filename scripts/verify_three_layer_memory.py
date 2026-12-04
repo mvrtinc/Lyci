@@ -27,12 +27,13 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-async def verify(backend: Path, dsn: str):
+async def verify(backend: Path, dsn: str, *, verify_writes=False):
     schema = 'lyci_memory_http_' + uuid4().hex
     admin = await asyncpg.connect(dsn)
     process = None
     model = None
     prompts, summaries = [], []
+    extractions, host_calls = [], []
     vector = [1.] + [0.] * 383
     old_episode, fact, new_episode = 'MEMORY_PAST_EPISODE', 'MEMORY_DEEP_FACT', 'MEMORY_NEW_EPISODE'
 
@@ -48,8 +49,12 @@ async def verify(backend: Path, dsn: str):
                 result = {'data': [{'index': i, 'embedding': vector} for i in range(len(inputs))]}
             else:
                 system, user = body['messages'][0]['content'], body['messages'][-1]['content']
-                if body.get('model') == 'host-check' or 'FACT_CHECK' in system:
+                if body.get('model') == 'host-check':
+                    host_calls.append(user)
                     content = []
+                elif 'FACT_CHECK' in system:
+                    extractions.append(user)
+                    content = [{'fact': 'Пишет проект Lyci', 'confidence': .9}] if verify_writes else []
                 elif 'EPISODE_CHECK' in system:
                     summaries.append(user)
                     content = {'summary': new_episode, 'importance': .9, 'goal_ids': []}
@@ -154,12 +159,22 @@ async def verify(backend: Path, dsn: str):
                     else:
                         raise AssertionError('Full exchange was not stored')
                     assert summaries and 'assistant: Контрольный ответ номер 1.' in summaries[0]
+                    if verify_writes:
+                        assert len(extractions) == len(summaries) == 1
+                        assert 'Контрольный ответ' not in extractions[0]
+                        assert await admin.fetchval("SELECT count(*) FROM memory_facts WHERE user_id=1 AND fact='Пишет проект Lyci'") == 1
+                        assert host_calls == [], 'Legacy fact extraction still ran'
                     await stop()
                     await start()
                     result = await asyncio.to_thread(request, '/api/chat/turn', {'text': 'О чём мы говорили в прошлый раз?', 'request_id': str(uuid4())})
                     assert result['reply'] == 'Контрольный ответ номер 2.', (result, len(prompts))
                     assert new_episode in prompts[1] and 'OTHER_USER' not in prompts[1]
                     await stop()
+                    if verify_writes:
+                        assert len(extractions) == len(summaries) == 2
+                        assert host_calls == []
+                        assert await admin.fetchval('SELECT count(*) FROM episodes WHERE user_id=1 AND summary=$1', new_episode) == 2
+                        assert await admin.fetchval("SELECT times_seen FROM memory_facts WHERE user_id=1 AND fact='Пишет проект Lyci'") == 1
                 except Exception:
                     console.flush()
                     console.seek(0)
@@ -171,6 +186,8 @@ async def verify(backend: Path, dsn: str):
                     if process is not None and process.poll() is None:
                         process.terminate()
                         await asyncio.to_thread(process.wait, 20)
+        if verify_writes:
+            print('PASS: one extraction and episode per committed turn; no legacy extraction; user-only fact source; persisted relational fact; restart without duplicate writes')
         print('PASS: HTTP retrieval of all three layers during active dialogue; user isolation; full exchange saved; episodic recall after restart; no hardware/cloud calls')
     finally:
         if model is not None:

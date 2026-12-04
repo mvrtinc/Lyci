@@ -73,3 +73,81 @@ def test_bridge_rejects_late_tool_execution_after_stop_requested():
     bridge._stop_requested.set()
     with pytest.raises(RequestCancelled):
         bridge._check_execution()
+
+
+@pytest.mark.parametrize('accepted', [True, False])
+def test_host_commits_dialogue_and_uses_only_selected_writer(accepted):
+    obj = assistant()
+    obj.proactive.commit_memory = Mock(return_value=accepted)
+    obj.rag.extract_and_save_facts = Mock(return_value=['legacy fact'])
+    obj.llm.extract_facts = Mock()
+    obj.memory.ingest = Mock()
+    obj._save_dialogue = Mock()
+    obj._set_pending_exchange = Mock()
+    obj._commit_turn('user', 'answer')
+    obj._save_dialogue.assert_called_once_with('user', 'answer')
+    obj.proactive.commit_memory.assert_called_once_with('user', 'answer')
+    assert obj.rag.extract_and_save_facts.call_count == (0 if accepted else 1)
+    assert obj.memory.ingest.call_count == (0 if accepted else 1)
+
+
+def test_uncertain_gateway_registration_never_replays_via_legacy():
+    obj = assistant()
+    obj.proactive.commit_memory = Mock(side_effect=RuntimeError('unknown'))
+    obj._save_dialogue = Mock()
+    obj.rag.extract_and_save_facts = Mock()
+    with pytest.raises(RuntimeError):
+        obj._commit_turn('user', 'answer')
+    obj.rag.extract_and_save_facts.assert_not_called()
+
+
+def test_bridge_commit_tracks_memory_until_request_worker_finishes():
+    from core.proactive_bridge import ProactiveBridge
+    from core.requests import RequestRuntime
+    from assistant.memory.writer import MemoryWriteGateway
+    from unittest.mock import AsyncMock
+    loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=loop.run_forever)
+    loop_thread.start()
+    entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+    async def extract(text):
+        entered.set()
+        await asyncio.to_thread(release.wait, 5)
+        return []
+    writer = MemoryWriteGateway(SimpleNamespace(extract_from_dialog=extract),
+        SimpleNamespace(summarize_and_store=AsyncMock()))
+    engine = SimpleNamespace(cfg=SimpleNamespace(memory_write_mode='unified'), tools=SimpleNamespace())
+    def spawn(obs, reply, *, turn_id):
+        return writer.submit(obs.user_id, obs.text, reply, turn_id=turn_id,
+            should_continue=engine.memory_should_continue, observer=engine.memory_job_observer)
+    engine._spawn_memory_jobs = spawn
+    bridge = ProactiveBridge()
+    bridge._loop = loop
+    bridge._assistant = SimpleNamespace(orchestrator=engine)
+    bridge._ready.set()
+    bridge._register_system_tools()
+    runtime = RequestRuntime(threading.Lock())
+    request = runtime.begin()
+    outcomes = []
+    def run():
+        try:
+            outcomes.append(runtime.execute(request, bridge.commit_memory, 'user', 'answer'))
+        finally:
+            completed.set()
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert entered.wait(2)
+        assert not completed.wait(.1), 'Request finished while its memory job was still active'
+        assert runtime.snapshot()['state'] == 'running'
+        release.set()
+        worker.join(5)
+        assert completed.is_set() and outcomes == [True]
+        assert runtime.snapshot() is None
+        assert request.state == 'completed'
+    finally:
+        release.set()
+        worker.join(5)
+        loop.call_soon_threadsafe(loop.stop)
+        loop_thread.join(5)
+        loop.close()

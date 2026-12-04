@@ -39,6 +39,7 @@ from ..approvals import ActionSnapshot, PostgresApprovalManager
 from ..goals.registry import GoalRegistry
 from ..llm.client import LLMClient
 from ..logging_setup import log_extra, metrics
+from ..memory.writer import MemoryWriteGateway
 from ..memory.episodes import EpisodeStore
 from ..memory.facts import FactStore
 from ..memory.short_term import ShortTermMemory
@@ -117,6 +118,8 @@ class OODAOrchestrator:
         self._task_goals: dict[int, str] = {}
         self._task_status: dict[int, str] = {}
         self.legacy_memory = None
+        self.memory_writer = MemoryWriteGateway(facts, episodes)
+        self.memory_committed_by_host = False
 
     # -- публичный вход ----------------------------------------------------
 
@@ -138,7 +141,8 @@ class OODAOrchestrator:
             return OODAResult(mode="defer", reply="Внутренняя ошибка, действие отложено.",
                               blocked_reason=str(exc))
         # Фоновая пост-обработка (память) — не блокирует ответ
-        self._spawn_memory_jobs(obs, result.reply)
+        if not (self.memory_committed_by_host and self.cfg.memory_write_mode == 'unified'):
+            self._spawn_memory_jobs(obs, result.reply)
         return result
 
     async def _run_cycle(self, obs: Observation) -> OODAResult:
@@ -740,42 +744,12 @@ class OODAOrchestrator:
 
     # -- Память (фон) -------------------------------------------------------
 
-    def _spawn_memory_jobs(self, obs: Observation, reply: str = "") -> None:
-        """Запустить фоновую пост-обработку диалога (не блокирует ответ)."""
-        import asyncio
-
-        if obs.source != "user" or not obs.text.strip():
-            return
-
-        async def _job() -> None:
-            def wanted() -> bool:
-                predicate = getattr(self, "memory_should_continue", None)
-                return predicate is None or predicate()
-
-            try:
-                if not wanted():
-                    return
-                facts_list = await self.facts.extract_from_dialog(obs.text)
-                if not wanted():
-                    return
-                if facts_list:
-                    await self.facts.store(facts_list, obs.user_id, should_continue=wanted)
-            except Exception:
-                log.exception("Фоновое сохранение фактов не удалось")
-            try:
-                if not wanted():
-                    return
-                dialogue = "user: " + obs.text
-                if reply.strip():
-                    dialogue += "\nassistant: " + reply
-                await self.episodes.summarize_and_store(dialogue, obs.user_id, should_continue=wanted)
-            except Exception:  # noqa: BLE001 — фоновая память не должна ронять цикл
-                log.exception("Фоновая обработка памяти упала")
-
-        task = asyncio.create_task(_job())
-        observer = getattr(self, "memory_job_observer", None)
-        if observer is not None:
-            observer(task)
+    def _spawn_memory_jobs(self, obs: Observation, reply: str = "", *, turn_id=None):
+        if obs.source != "user":
+            return None
+        return self.memory_writer.submit(obs.user_id, obs.text, reply, turn_id=turn_id,
+            should_continue=lambda: getattr(self, "memory_should_continue", lambda: True)(),
+            observer=getattr(self, "memory_job_observer", None))
 
     # -- Ответ --------------------------------------------------------------
     async def _hitl_reply(

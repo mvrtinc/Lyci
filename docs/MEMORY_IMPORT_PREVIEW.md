@@ -103,6 +103,7 @@ build/import-preview-private-backup.json. Эти локальные файлы �
 Затем переиндексация настоящей выбранной моделью. Старые источники не удалять.
 
 
-Исходники: codex/memory-import-preview поверх codex/unified-memory-writes.
+Исходники: codex/memory-import-preview, черновик https://github.com/mvrtinc/Lyci/pull/6
+поверх codex/unified-memory-writes (#5).
 Проверены Ruff, git diff --check и Gitleaks (0). Установленный backend
 остался побайтно прежним; main и публичный установщик v2.0.0 не заменены.

@@ -74,10 +74,11 @@ def preview_import(legacy_snapshots, *, user_id=1, current_snapshot=None, includ
             declared = payload.get('user_id', metadata.get('user_id'))
             if declared is not None and str(declared) != str(user_id):
                 raise ValueError('Чужой владелец внутри записи')
-        rows.extend(batch)
+        rows.extend({**row, '_snapshot_sha256': digest} for row in batch)
         if len(rows) > MAX_RECORDS:
             raise ValueError('Слишком много записей для предварительного анализа')
-        sources.append({'sha256': digest, 'records': len(batch), 'by_layer': manifest['by_layer']})
+        sources.append({'sha256': digest, 'records': len(batch), 'by_layer': manifest['by_layer'],
+                        'namespaces': sorted({row['source_ref'].split(':', 2)[1] for row in batch})})
     target_info = None
     if current_snapshot is not None:
         (manifest, current), digest = _checked(current_snapshot, verify_snapshot)
@@ -112,7 +113,8 @@ def preview_import(legacy_snapshots, *, user_id=1, current_snapshot=None, includ
     for row in rows:
         text, payload = row['text'], row['payload']
         sensitive = redact(text) != text or redact(json.dumps(payload, ensure_ascii=False)) != json.dumps(payload, ensure_ascii=False)
-        entry = {'source_ref': row['source_ref'], 'layer': row['layer'], 'kind': row['kind'],
+        entry = {'source_ref': row['source_ref'], 'snapshot_sha256': row['_snapshot_sha256'],
+                 'layer': row['layer'], 'kind': row['kind'],
                  'verification': 'legacy_unverified', 'text_sha256': hashlib.sha256(text.encode()).hexdigest(),
                  'disposition': 'review_required', 'reasons': [], 'embedding_model': None,
                  'requires_reembedding': bool(text.strip()), 'legacy_vector_present': bool(payload.get('embedding') or payload.get('vector'))}

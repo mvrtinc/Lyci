@@ -116,7 +116,8 @@ class LucyAssistant:
             web=self.llm.web_search if config.web_tools_enabled else None,
             legacy_sources={'memory_dir': getattr(self.memory, 'source_directory', None) or config.base_dir / 'memory_system/data',
                 'rag_dir': Path(getattr(self.rag, '_user_path', config.base_dir / 'databases/user_memory/facts.json')).parents[1],
-                'chroma_db': config.chroma_db_dir / 'chroma.sqlite3', 'owner_id': 1, 'namespace': 'profile'},
+                'chroma_db': config.chroma_db_dir / 'chroma.sqlite3', 'owner_id': 1, 'namespace': 'profile',
+                'archive_path': config.base_dir / 'memory_archive.sqlite3'},
         )
         # Realtime-режим подменяет озвучку проактивных сообщений своим
         # обработчиком (см. realtime.service); None — обычный TTS-поток.

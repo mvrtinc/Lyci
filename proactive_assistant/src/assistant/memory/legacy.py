@@ -23,12 +23,18 @@ def tokens(text):
 
 
 class LegacyMemoryAdapter:
-    def __init__(self, memory_dir, rag_dir, chroma_db=None, *, owner_id=1, namespace='profile'):
+    supports_embeddings = True
+
+    def __init__(self, memory_dir, rag_dir, chroma_db=None, *, owner_id=1, namespace='profile',
+                 archive_path=None, embedding_identity=None, archive_namespaces=None):
         if owner_id < 1 or not re.fullmatch(r'[\w-]{1,60}', namespace):
             raise ValueError('Неверный владелец или пространство источника')
         self.memory_dir, self.rag_dir = Path(memory_dir), Path(rag_dir)
         self.chroma_db = Path(chroma_db) if chroma_db else None
         self.owner_id, self.namespace = owner_id, namespace
+        self.archive_path = Path(archive_path) if archive_path else None
+        self.archive_namespaces = tuple(archive_namespaces) if archive_namespaces is not None else (namespace,)
+        self.embedding_identity = embedding_identity
         self._running_reads = set()
         self._closing = False
 
@@ -40,6 +46,11 @@ class LegacyMemoryAdapter:
     def snapshot(self, user_id):
         if user_id != self.owner_id:
             return [], {'records': 0, 'by_layer': {}, 'degraded': []}
+        if self.archive_path and self.archive_path.exists():
+            from .archive import archive_snapshot
+            records = archive_snapshot(self.archive_path, user_id, namespaces=self.archive_namespaces)
+            return records, {'records': len(records), 'by_layer': dict(Counter(r['layer'] for r in records)),
+                             'degraded': [], 'source': 'sqlite_archive'}
         records, degraded, refs = [], [], Counter()
 
         def append(store, identifier, layer, kind, text, payload):
@@ -145,7 +156,7 @@ class LegacyMemoryAdapter:
                 degraded.append('chroma')
         return records, {'records': len(records), 'by_layer': dict(Counter(r['layer'] for r in records)), 'degraded': degraded}
 
-    async def retrieve(self, query, user_id, *, recent=False):
+    async def retrieve(self, query, user_id, *, recent=False, embedding=None):
         if self._closing:
             raise RuntimeError('Адаптер архива завершает работу')
         task = asyncio.create_task(asyncio.to_thread(self.snapshot, user_id))
@@ -158,13 +169,28 @@ class LegacyMemoryAdapter:
         finally:
             self._running_reads.discard(task)
         query_tokens = tokens(query)
+        if embedding is not None:
+            from .archive import validate_vector
+            try:
+                validate_vector(embedding, len(embedding))
+            except (TypeError, ValueError):
+                embedding = None
         candidates = []
         for record in records:
             if not record['text'] or redact(record['text']) != record['text']:
                 continue
             overlap = len(query_tokens & tokens(record['text']))
-            if overlap or (recent and record['layer'] == 'episodes'):
-                candidates.append((overlap, record))
+            similarity = 0.
+            vector = record.get('_embedding')
+            if (not recent and embedding is not None and self.embedding_identity
+                    and record.get('_embedding_model') == self.embedding_identity
+                    and vector and len(vector) == len(embedding)):
+                cosine = sum(a*b for a, b in zip(vector, embedding, strict=True)) / (
+                    math.sqrt(sum(v*v for v in vector)) * math.sqrt(sum(v*v for v in embedding)))
+                if cosine >= .25:
+                    similarity = cosine
+            if overlap or similarity or (recent and record['layer'] == 'episodes'):
+                candidates.append((overlap + similarity, record))
         if recent:
             candidates = [(score, row) for score, row in candidates if row['layer'] == 'episodes']
             candidates.sort(key=lambda pair: str(pair[1]['payload'].get('timestamp', pair[1]['payload'].get('created_at', ''))), reverse=True)

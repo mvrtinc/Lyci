@@ -27,7 +27,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-async def verify(backend: Path, dsn: str):
+async def verify(backend: Path, dsn: str, *, use_archive=False):
     schema = 'lyci_legacy_http_' + uuid4().hex
     admin = await asyncpg.connect(dsn)
     process = None
@@ -102,6 +102,18 @@ async def verify(backend: Path, dsn: str):
             graph_path=profile / 'memory_system/data/graph.json'
             graph_path.write_text(json.dumps(graph),encoding='utf-8')
             graph_before=graph_path.read_bytes()
+            archive_before = None
+            if use_archive:
+                sys.path.insert(0, str(ROOT / 'proactive_assistant/src'))
+                from assistant.memory.legacy import LegacyMemoryAdapter, export_legacy_snapshot
+                from assistant.memory.archive import make_plan, import_plan
+                exported = profile / 'seed-legacy.zip'
+                export_legacy_snapshot(LegacyMemoryAdapter.from_profile(profile), 1, exported)
+                archive_path = profile / 'memory_archive.sqlite3'
+                import_plan(archive_path, make_plan([exported]), [exported])
+                archive_before = archive_path.read_bytes()
+                (profile / 'memory_system/data/wiki.json').write_text(json.dumps(
+                    [{'id':'changed','text':'Lyci AFTER_ARCHIVE_ONLY_FILE'}]), encoding='utf-8')
             settings['memory']['legacy_read_mode']='shadow'
             (profile / 'proactive').mkdir()
             (profile / 'proactive/settings.yaml').write_text(yaml.safe_dump(settings, allow_unicode=True), encoding='utf-8')
@@ -153,6 +165,9 @@ async def verify(backend: Path, dsn: str):
                     assert fact in prompts[0] and old_episode in prompts[0]
                     assert 'LEGACY_WIKI_MARKER' not in prompts[0]
                     assert graph_path.read_bytes()==graph_before
+                    if use_archive:
+                        assert archive_path.read_bytes() == archive_before
+                        assert all('AFTER_ARCHIVE_ONLY_FILE' not in prompt for prompt in prompts)
                     assert 'user: Расскажи' in prompts[0]  # Dialogue is already active at retrieval.
                     assert 'OTHER_USER' not in prompts[0]
                     deadline = time.monotonic() + 15
@@ -173,6 +188,9 @@ async def verify(backend: Path, dsn: str):
                     assert 'LEGACY_WIKI_MARKER' in prompts[1]
                     assert 'непроверенные сведения' in prompts[1]
                     assert fact in prompts[1] and graph_path.read_bytes()==graph_before
+                    if use_archive:
+                        assert archive_path.read_bytes() == archive_before
+                        assert 'AFTER_ARCHIVE_ONLY_FILE' not in prompts[1]
                     await stop()
                 except Exception:
                     console.flush()
@@ -185,6 +203,8 @@ async def verify(backend: Path, dsn: str):
                     if process is not None and process.poll() is None:
                         process.terminate()
                         await asyncio.to_thread(process.wait, 20)
+        if use_archive:
+            print('PASS: imported SQLite archive selected over changed legacy files; archive bytes unchanged across reads/restart; isolated user')
         print('PASS: frozen/source legacy shadow excludes archive, unified includes labelled evidence beside PG facts, graph bytes unchanged across reads/restart, user isolation; no hardware/cloud calls')
     finally:
         if model is not None:

@@ -9,6 +9,7 @@ import os
 import sys
 import shutil
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -82,10 +83,16 @@ class AppConfig:
     task_review_enabled: bool = True
     legacy_memory_read_mode: str = 'shadow'
     memory_write_mode: str = 'unified'
+    memory_archive_namespaces: tuple[str, ...] = ('profile',)
     scheduler: dict[str, Any] = field(default_factory=dict)
     prompts: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
+        if (not isinstance(self.memory_archive_namespaces, tuple) or not self.memory_archive_namespaces
+                or len(set(self.memory_archive_namespaces)) != len(self.memory_archive_namespaces)
+                or any(not isinstance(value, str) or not re.fullmatch(r'[\w-]{1,60}', value)
+                       for value in self.memory_archive_namespaces)):
+            raise ValueError('Неверные пространства источников архива')
         if self.memory_write_mode not in ('legacy', 'unified'):
             raise ValueError('Режим записи памяти должен быть legacy или unified')
         if self.legacy_memory_read_mode not in ('off', 'shadow', 'unified'):
@@ -118,6 +125,9 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
 
     aut = raw.get("autonomy", {})
     mem = raw.get("memory", {})
+    namespaces = mem.get('archive_namespaces', ['profile'])
+    if not isinstance(namespaces, (list, tuple)):
+        raise ValueError('archive_namespaces должен быть списком')
     fallback_raw = raw.get("llm", {}).get("fallback")
 
     return AppConfig(
@@ -136,6 +146,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         short_term_window=int(mem.get("short_term_window", 12)),
         memory_read_mode=str(mem.get('read_mode', 'unified')),
         memory_write_mode=str(mem.get('write_mode', 'unified')),
+        memory_archive_namespaces=tuple(namespaces),
         legacy_memory_read_mode=str(mem.get('legacy_read_mode', 'shadow')),
         episode_min_similarity=float(mem.get('episode_min_similarity', 0.19)),
         task_execution_enabled=bool(raw.get('tasks', {}).get('enabled', True)),

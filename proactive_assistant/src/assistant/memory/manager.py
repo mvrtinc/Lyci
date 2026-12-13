@@ -175,11 +175,15 @@ class MemoryManager:
         if self.legacy_adapter is not None and legacy_mode != 'off' and self.cfg.memory_read_mode != 'legacy' and episodic_query(query):
             self.check()
             try:
-                rows, report = await self.legacy_adapter.retrieve(query, user_id, recent=recent_recall(query))
+                options = {'recent': recent_recall(query)}
+                if getattr(self.legacy_adapter, 'supports_embeddings', False) is True:
+                    options['embedding'] = embedding
+                rows, report = await self.legacy_adapter.retrieve(query, user_id, **options)
             except Exception:
                 rows, report = [], {'records': 0, 'degraded': ['legacy']}
             self.check()
-            metrics['legacy'] = {'mode': legacy_mode, 'candidates': len(rows), 'records': report['records'], 'degraded': report['degraded']}
+            metrics['legacy'] = {'mode': legacy_mode, 'candidates': len(rows), 'records': report['records'],
+                                 'degraded': report['degraded'], 'source': report.get('source', 'legacy_files')}
             if legacy_mode == 'unified' and self.cfg.memory_read_mode == 'unified':
                 canonical = {' '.join(str(row.get('fact', row.get('summary', ''))).casefold().split()) for row in context.facts + context.episodes}
                 context.legacy_evidence = [row for row in rows if ' '.join(row['text'].casefold().split()) not in canonical]

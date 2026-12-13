@@ -402,7 +402,19 @@ class ProactiveBridge:
             )
             if self.legacy_sources:
                 from assistant.memory.legacy import LegacyMemoryAdapter
-                self._assistant.orchestrator.legacy_memory = LegacyMemoryAdapter(**self.legacy_sources)
+                sources = dict(self.legacy_sources)
+                sources['archive_namespaces'] = cfg.memory_archive_namespaces
+                archive_path = sources.get('archive_path')
+                if archive_path and Path(archive_path).is_file() and cfg.embedding.provider == 'local':
+                    from assistant.llm.local_embedding import LocalEmbedding
+                    from assistant.memory.archive import model_identity
+                    local_path = LocalEmbedding(cfg.embedding)._local_snapshot()
+                    if local_path:
+                        try:
+                            sources['embedding_identity'] = model_identity(local_path, cfg.embedding.model, cfg.embedding.dimensions)
+                        except (OSError, ValueError):
+                            logger.warning("Не удалось подтвердить модель архива; доступен поиск по словам")
+                self._assistant.orchestrator.legacy_memory = LegacyMemoryAdapter(**sources)
             self._register_system_tools()
             async def start_scheduler():
                 self._assistant.scheduler.start()
